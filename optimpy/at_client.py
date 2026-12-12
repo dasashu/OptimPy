@@ -11,6 +11,7 @@
 
 from __future__ import annotations  # modern type hints
 
+import os  # file renaming for move_log()
 import re  # regular expressions used to match URCs
 import threading  # reader thread + locks
 import time  # timestamps and timeouts
@@ -101,6 +102,16 @@ class ATClient:
         if self._log_fh:  # log file is open
             self._log_fh.close()  # flush and close it
             self._log_fh = None  # mark as closed
+
+    def move_log(self, new_path: str) -> None:
+        """Move the AT log to a new file name (used once the use case is known: <usecase>_<datetime>_at_log.txt)."""
+        with self._log_lock:  # no line may be written while the file moves
+            if self._log_fh:  # log file is open
+                self._log_fh.close()  # close it so the file can be renamed (required on Windows)
+            os.makedirs(os.path.dirname(new_path) or ".", exist_ok=True)  # make sure the folder exists
+            os.replace(self.log_path, new_path)  # rename / move the file, nothing is lost
+            self.log_path = new_path  # remember the new name
+            self._log_fh = open(new_path, "a", encoding="utf-8")  # continue appending to it
 
     # ------------------------------------------------------------------ logging
     def log(self, direction: str, text: str) -> None:

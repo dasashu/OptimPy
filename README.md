@@ -17,7 +17,7 @@ Step 3  write the HTML summary + CSV + full AT log, and open the report in the b
 | **Use cases** | 2.1 Power on, UDP, power off · 2.2 Power on, UDP, PSM (4 min), DTR wake · 2.3 Power on, UDP, eDRX (4 min), DTR wake |
 | **Configuration** | Asked once (module, PSM, eDRX timers, cycles, use case), then sent to the module once as one AT sequence |
 | **Measurement** | PPK2 source meter, 100 kS/s, reduced to 10 ms bins, exact charge (uAh) and energy (mJ) per cycle and per phase, DTR level on PPK2 D0 |
-| **Outputs** | `report.html`, `at_log.txt` (all AT traffic with timestamps), CSV data, `config.json` to repeat the run |
+| **Outputs** | Per run, in `OptimPy/logs/UC<usecase>_<datetime>/`: `<name>_at_log.txt` (all modem UART traffic with timestamps), `<name>_report.html`, CSV data, `<name>_config.json` to repeat the run |
 | **Defaults** | 115200 baud, 3.8 V, T3412 640 h (~1 month), T3324 6 s, eDRX Cat-M 81.92 s / PTW 2.56 s, NB-IoT 122.88 s / PTW 10.24 s, RRC release GTRRCREL=2, sleep 240 s |
 | **Runs without hardware** | `python main.py --simulate` (reports are marked SIMULATED) |
 
@@ -90,14 +90,18 @@ OptimPy then reads back `AT+CGMR`, `AT+CPSMS?`, `AT+CEDRXS?`, `AT+GTLPMMODE?` an
 UDP send: `AT+MIPOPEN=1,,"<ip>",<port>,1` (1 = UDP), then `AT+MIPSEND=1,"<hex>"`, then `AT+MIPPUSH=1,"<ip>",<port>`, then `AT+MIPCLOSE=1`. This follows the Fibocom TCP/UDP guide.
 DTR wake and sleep follow the Fibocom Sleep and Wakeup guide: GTLPMMODE=2,1, and a 500 ms wait after wake-up.
 
-## 6. Outputs (`logs/<YYYYmmdd_HHMMSS>/`)
+## 6. Outputs (saved in the project folder: `OptimPy/logs/UC<usecase>_<YYYYmmdd_HHMMSS>/`)
+
+Every run gets its own folder named after the use case and the start date-time, for example `logs/UC2.2_20261212_142335/`. Every file inside starts with the same name, so files stay identifiable even if you copy them elsewhere. The folder is always under the project folder, whichever directory VS Code or the terminal starts from (you can change it with `--logs <folder>`).
 
 | File | Content |
 |---|---|
-| `report.html` | Summary tiles, battery-life projection by reporting interval, cycle table, energy per phase, current and DTR traces with hover, configuration, AT statistics |
-| `at_log.txt` | Every AT command (TX), response (RX) and unsolicited result code (URC), with millisecond timestamps |
-| `cycles_summary.csv`, `cycle_<n>_bins.csv` | The numbers behind the report (10 ms bins: average uA, peak uA, logic bits) |
-| `config.json` | The settings used for the run, reusable with `--config` |
+| `UC2.2_20261212_142335_at_log.txt` | **All UART traffic with the modem**: every AT command sent (TX), every response (RX), every unsolicited result code (URC), plus OptimPy notes (DTR changes, timeouts), each line with a millisecond timestamp |
+| `UC2.2_20261212_142335_report.html` | Summary tiles, battery-life projection by reporting interval, cycle table, energy per phase, current and DTR traces with hover, configuration, AT statistics |
+| `UC2.2_20261212_142335_cycles_summary.csv`, `..._cycle_<n>_bins.csv` | The numbers behind the report (10 ms bins: average uA, peak uA, logic bits) |
+| `UC2.2_20261212_142335_config.json` | The settings used for the run, reusable with `--config` |
+
+The AT log starts the moment the module port opens (Step 0), before the use case is chosen. Until then it is written as `logs/pending_<datetime>_at_log.txt`, and after Step 1 it is moved into the run folder under its final name with nothing lost. If a run is stopped before Step 1 ends, the `pending_` log stays in `logs/`. The `logs/` folder is excluded from git (`.gitignore`), so test data stays on your PC and is not pushed to GitHub.
 
 ## 7. Assumptions and points to check (please read)
 
@@ -121,7 +125,7 @@ DTR wake and sleep follow the Fibocom Sleep and Wakeup guide: GTLPMMODE=2,1, and
 ```
 START
  |- parse options (--config, --simulate, --no-browser, --logs)
- |- create logs/<YYYYmmdd_HHMMSS>/
+ |- create <project>/logs/, start the AT log as logs/pending_<datetime>_at_log.txt
  |- STEP 0 (skipped with --config)
  |    list COM ports -> ask module port, PPK2 port (auto), PPK2 voltage (mV)
  |- open module UART: 115200 8N1, no flow control, DTR preset HIGH (awake) before the port opens
@@ -129,7 +133,9 @@ START
  |- PPK2: start_measuring() -> measurement thread starts (8.5)
  |- PPK2: toggle_DUT_power("ON")  -> module powered
  |- DTR HIGH + 500 ms
- |- STEP 1 (questions skipped with --config) -> save config.json
+ |- STEP 1 (questions skipped with --config)
+ |- create logs/UC<usecase>_<datetime>/, move the AT log there as UC<usecase>_<datetime>_at_log.txt,
+ |    save UC<usecase>_<datetime>_config.json
  |- poll "AT" every 0.5-1 s until OK (max 30 s)          -> no answer: exit code 2
  |- send the one-time configuration (8.2)
  |- STEP 2: start worker thread "usecase-<id>" running REGISTRY[use_case].run(ctx)
@@ -243,7 +249,7 @@ energy mJ   = charge (C) x supply voltage (V) x 1000
 * **Charts**: average (line) and peak (band) on a log scale from 1 uA to 1 A, phase bands, event markers, the DTR trace from PPK2 D0, and hover read-out. At most 1500 points per chart.
 
 ### 8.7 AT logging (`at_client.py`)
-* A reader thread splits the UART stream on CR/LF and stores every line with its time.
+* A reader thread splits the UART stream on CR/LF and stores every line with its time. Every line is written and flushed to the log file immediately, so the log is complete even if the PC or USB connection fails mid-run.
 * Log format: `YYYY-MM-DD HH:MM:SS.mmm DIR text`. `TX` = sent, `RX` = answer to a command, `URC` = unsolicited line (e.g. `+CEREG`, `+MIPCALL`), `INFO` = OptimPy notes (DTR changes, timeouts).
 * `send()` waits for `OK` / `ERROR` / `+CME ERROR` / `+CMS ERROR`. `wait_for()` waits for an asynchronous URC that arrives after the command was sent.
 * Unexpected errors and timeouts are counted and listed in the report.

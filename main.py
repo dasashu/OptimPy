@@ -22,6 +22,8 @@ import time  # timestamps
 import webbrowser  # open the report at the end
 
 from optimpy import __version__  # application version
+
+PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))  # OptimPy project folder (logs are saved here, wherever VS Code starts)
 from optimpy.settings import OptimPyConfig  # configuration object
 from optimpy.console_setup import ask_step0, ask_step1  # interactive questions
 from optimpy.at_client import ATClient  # AT driver with logging
@@ -39,7 +41,7 @@ def parse_args():
     p.add_argument("--config", help="JSON file saved by a previous run (skips the questions)")  # repeat a run
     p.add_argument("--simulate", action="store_true", help="use the built-in module + PPK2 simulator")  # demo mode
     p.add_argument("--no-browser", action="store_true", help="do not open the report automatically")  # CI / headless
-    p.add_argument("--logs", default="logs", help="folder for run outputs (default: logs)")  # output folder
+    p.add_argument("--logs", default=os.path.join(PROJECT_DIR, "logs"), help="folder for run outputs (default: <project>/logs)")  # output folder
     return p.parse_args()  # parsed options
 
 
@@ -48,8 +50,8 @@ def main() -> int:
     args = parse_args()  # read options
     print(f"OptimPy {__version__} - cellular power profiling with Nordic PPK2")  # banner
     started = time.time()  # run start time
-    run_dir = os.path.join(args.logs, time.strftime("%Y%m%d_%H%M%S"))  # one folder per run
-    os.makedirs(run_dir, exist_ok=True)  # create it
+    stamp = time.strftime("%Y%m%d_%H%M%S")  # date-time of the run, used in every file / folder name
+    os.makedirs(args.logs, exist_ok=True)  # create <project>/logs if needed
     cfg = OptimPyConfig.load(args.config) if args.config else OptimPyConfig()  # load or default settings
     if args.simulate:  # command line forces simulation
         cfg.simulate = True  # remember it in the saved config / report
@@ -65,7 +67,8 @@ def main() -> int:
         world = SimWorld()  # shared state
         serial_factory = lambda: FakeModuleSerial(world, cfg.module)  # fake UART
         sim_ppk = SimPPK2(world)  # fake PPK2
-    at = ATClient(cfg.module_port, os.path.join(run_dir, "at_log.txt"), baudrate=115200, serial_factory=serial_factory)  # AT driver
+    at = ATClient(cfg.module_port, os.path.join(args.logs, f"pending_{stamp}_at_log.txt"), baudrate=115200, serial_factory=serial_factory)  # AT log starts here until the use case is known
+    run_dir = None  # logs/UC<usecase>_<datetime>/ - created once the use case is chosen in Step 1
     at.open(initial_dtr=DtrController.serial_dtr_for(True, cfg.dtr_inverted_by_board))  # open at 115200 with DTR HIGH (awake)
     ppk = PPK2Controller(cfg.ppk2_port, cfg.ppk2_source_mv, dtr_channel=cfg.ppk2_dtr_channel, simulator=sim_ppk)  # PPK2 wrapper
     dtr = DtrController(at, cfg.dtr_backend, cfg.dtr_inverted_by_board, ppk2=ppk, settle_s=cfg.wake_settle_s)  # DTR control
@@ -82,7 +85,11 @@ def main() -> int:
         # -------------------------------------------------------- Step 1: questions + AT configuration
         if not args.config:  # interactive mode
             ask_step1(cfg)  # questions 1..5 + UDP server
-        cfg.save(os.path.join(run_dir, "config.json"))  # keep the settings with the results
+        run_name = f"UC{cfg.use_case}_{stamp}"  # <usecase>_<datetime>, e.g. UC2.2_20261212_142335
+        run_dir = os.path.join(args.logs, run_name)  # one folder per run
+        os.makedirs(run_dir, exist_ok=True)  # create it
+        at.move_log(os.path.join(run_dir, f"{run_name}_at_log.txt"))  # AT log renamed to <usecase>_<datetime>_at_log.txt
+        cfg.save(os.path.join(run_dir, f"{run_name}_config.json"))  # keep the settings with the results
         if cfg.udp_server_ip in ("", "0.0.0.0") and not cfg.simulate:  # placeholder still set
             print("WARNING: UDP server IP is the placeholder 0.0.0.0 - set udp_server_ip to your server")  # warn
         if cfg.module == "MQ771" and world is not None:  # simulator RRC release timing per module
@@ -124,6 +131,9 @@ def main() -> int:
             print("PPK2 stop failed:", exc)  # report
         ppk.close()  # power off the module and release the PPK2
         at.close()  # close the UART and the AT log
+    if run_dir is None:  # stopped before Step 1 finished
+        print(f"Run stopped early. AT log: {os.path.abspath(at.log_path)}")  # the log is still kept
+        return 2  # no report without a use case
     path = build_report(run_dir, cfg, results, config_summary, at, started, uc.NAME if uc else "")  # HTML summary
     print(f"\nReport: {os.path.abspath(path)}")  # where it is
     if not args.no_browser:  # open it

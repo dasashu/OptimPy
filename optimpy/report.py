@@ -145,7 +145,8 @@ def _svg_chart(m, cid: str, dtr_bit: int) -> str:
 # ---------------------------------------------------------------------------------- CSV
 def write_csv(run_dir: str, results: list) -> None:
     """Write cycles_summary.csv and one cycle_<n>_bins.csv per cycle (10 ms bins)."""
-    with open(os.path.join(run_dir, "cycles_summary.csv"), "w", newline="", encoding="utf-8") as fh:  # summary file
+    prefix = os.path.basename(os.path.normpath(run_dir))  # <usecase>_<datetime>
+    with open(os.path.join(run_dir, f"{prefix}_cycles_summary.csv"), "w", newline="", encoding="utf-8") as fh:  # summary file
         wr = csv.writer(fh)  # csv writer
         wr.writerow(["cycle", "ok", "duration_s", "charge_uAh", "energy_mJ", "avg_uA", "peak_uA", "sleep_floor_uA", "timings", "notes"])  # header
         for r in results:  # each cycle
@@ -153,7 +154,7 @@ def write_csv(run_dir: str, results: list) -> None:
             wr.writerow([r.index, r.ok, f"{m.duration_s:.2f}", f"{m.charge_uah:.3f}", f"{m.energy_mj:.3f}", f"{m.avg_ua:.2f}",
                          f"{m.max_ua:.1f}", m.floor_ua("sleep") or "", json.dumps(r.timings), " | ".join(r.notes)])  # row
     for r in results:  # per-cycle bin files
-        with open(os.path.join(run_dir, f"cycle_{r.index}_bins.csv"), "w", newline="", encoding="utf-8") as fh:  # bins file
+        with open(os.path.join(run_dir, f"{prefix}_cycle_{r.index}_bins.csv"), "w", newline="", encoding="utf-8") as fh:  # bins file
             wr = csv.writer(fh)  # csv writer
             wr.writerow(["t_s", "avg_uA", "peak_uA", "logic_bits"])  # header
             wr.writerows(r.measurement.bins)  # every 10 ms bin
@@ -163,6 +164,7 @@ def write_csv(run_dir: str, results: list) -> None:
 def build_report(run_dir: str, cfg, results: list, config_summary: dict, at_client, started: float, uc_name: str) -> str:
     """Write report.html in run_dir and return its path."""
     results = [r for r in results if r.measurement is not None]  # only cycles with measurements
+    prefix = os.path.basename(os.path.normpath(run_dir))  # <usecase>_<datetime>, used in every file name
     write_csv(run_dir, results)  # CSV exports next to the report
     ok = sum(1 for r in results if r.ok)  # cycles passed
     steady = results[1:] if (len(results) > 1 and cfg.use_case in ("2.2", "2.3")) else results  # cycle 1 includes the first attach
@@ -309,8 +311,9 @@ details summary{{cursor:pointer;font-weight:600;margin:8px 0}} code{{font-size:1
         f"<tr><td><code>{_esc(c)}</code></td><td><code>{_esc(a)}</code></td></tr>" for c, a in config_summary.get("commands", [])) + "</table>")  # sequence
     st = at_client.stats  # AT statistics
     out.append(f"<h2>AT log</h2><p>{st['commands']} commands sent, {st['errors']} not OK ({st['timeouts']} timeouts). "
-               "Full TX/RX log with timestamps: <a href='at_log.txt'>at_log.txt</a> &middot; data: <a href='cycles_summary.csv'>cycles_summary.csv</a>, cycle_&lt;n&gt;_bins.csv &middot; "
-               "<a href='config.json'>config.json</a> (re-run with <code>python main.py --config config.json</code>)</p>")  # links
+               f"Full TX/RX/URC log with timestamps: <a href='{_esc(os.path.basename(at_client.log_path))}'>{_esc(os.path.basename(at_client.log_path))}</a> &middot; "
+               f"data: <a href='{prefix}_cycles_summary.csv'>{prefix}_cycles_summary.csv</a>, {prefix}_cycle_&lt;n&gt;_bins.csv &middot; "
+               f"<a href='{prefix}_config.json'>{prefix}_config.json</a> (re-run with <code>python main.py --config {prefix}_config.json</code>)</p>")  # links
     if at_client.failed_commands:  # unexpected failures
         out.append("<table><tr><th>Failed command</th><th>Result</th></tr>" + "".join(
             f"<tr><td><code>{_esc(c)}</code></td><td>{_esc(f)}</td></tr>" for c, f in at_client.failed_commands) + "</table>")  # list
@@ -328,7 +331,7 @@ document.querySelectorAll('.chartbox').forEach(function(box){
   svg.addEventListener('mouseleave',function(){tip.style.display='none';cross.setAttribute('visibility','hidden');});
 });
 </script></body></html>""")  # hover script (crosshair + tooltip)
-    path = os.path.join(run_dir, "report.html")  # output file
+    path = os.path.join(run_dir, f"{prefix}_report.html")  # output file: <usecase>_<datetime>_report.html
     with open(path, "w", encoding="utf-8") as fh:  # write it
         fh.write("\n".join(out))  # whole page
     return path  # path for the caller (opened in the browser)
