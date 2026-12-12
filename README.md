@@ -59,7 +59,7 @@ AT+CEREG=4
 AT+CMEE=2
 AT+GTRRCREL=2                              // RRC fast release (RAI)
 AT+CPSMS=1,,,"01011111","00000011"         // only if PSM = yes   (otherwise AT+CPSMS=0)
-AT+CEDRXS=1,4,"0101","0000"                // only if eDRX = yes, Cat-M  (otherwise AT+CEDRXS=0)
+AT+CEDRXS=1,4,"0101","0001"                // only if eDRX = yes, Cat-M  (otherwise AT+CEDRXS=0)
 AT+CEDRXS=1,5,"0111","0011"                // only if eDRX = yes, NB-IoT
 AT+GTLPMMODE=2,1                           // DTR low = sleep allowed, DTR high = awake
 AT+CFUN=1
@@ -92,7 +92,7 @@ DTR wake and sleep follow the Fibocom Sleep and Wakeup guide: GTLPMMODE=2,1, and
 * **DTR polarity:** a USB-UART pulls its TTL DTR pin **low** when DTR is asserted. OptimPy assumes this (`dtr_inverted_by_board: false`). If the D0 trace in the report shows the opposite of what you expect, set it to `true`.
 * **T3412 "1 month":** `"01011111"` is unit 10 h x 31 = **310 h, about 12.9 days**, not one month. Unit 10 h can go no higher. For about one month use unit `110` (320 h), for example `"11000010"` = 640 h, about 26.7 days. The 3GPP spec allows unit 110, but the Fibocom guide lists it as LE series only. The default is left as you specified.
 * **T3324 "5 s":** the 2 s unit cannot make 5 s exactly. `"00000011"` = **6 s**.
-* **Cat-M PTW:** in `AT+CEDRXS=1,4,"0101","0000"`, the PTW nibble `0000` is 1.28 s on Cat-M under 3GPP 24.008. Use `0001` for 2.56 s. NB-IoT `0011` = 10.24 s is correct.
+* **Cat-M PTW:** set to `0001` = 2.56 s (3GPP 24.008: Cat-M PTW = (n+1) x 1.28 s). NB-IoT `0011` = 10.24 s.
 * **4-parameter CEDRXS:** the MQ771 manual and 3GPP define `AT+CEDRXS` with 3 parameters. OptimPy sends the 4-parameter form you asked for. If the module answers ERROR, it retries without the PTW and logs the retry.
 * **GTRRCREL unit:** on MQ771, 2 = 1 s (0.5 s unit). On LE270, 2 = 2 s.
 * **GTLPMMODE** is sent whether or not PSM/eDRX is on, because DTR is held high during 2.1 so it does no harm there. On LE270, `AT+CSCLK=1` is also sent and an ERROR is accepted.

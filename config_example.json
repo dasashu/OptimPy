@@ -14,7 +14,7 @@
   "psm_t3412_bits": "01011111",
   "psm_t3324_bits": "00000011",
   "edrx_catm_cycle": "0101",
-  "edrx_catm_ptw": "0000",
+  "edrx_catm_ptw": "0001",
   "edrx_nb_cycle": "0111",
   "edrx_nb_ptw": "0011",
   "edrx_send_ptw": true,

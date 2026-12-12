@@ -109,7 +109,7 @@ class OptimPyConfig:
 
     # eDRX timers (question 3). Defaults are exactly the values requested by the user.
     edrx_catm_cycle: str = "0101"  # Cat-M (AcT 4): 81.92 s eDRX cycle
-    edrx_catm_ptw: str = "0000"  # Cat-M paging time window: (0+1) x 1.28 s (the user note says 2.56 s, see README)
+    edrx_catm_ptw: str = "0001"  # Cat-M paging time window: (1+1) x 1.28 s = 2.56 s
     edrx_nb_cycle: str = "0111"  # NB-IoT (AcT 5): 122.88 s eDRX cycle
     edrx_nb_ptw: str = "0011"  # NB-IoT paging time window: (3+1) x 2.56 s = 10.24 s
     edrx_send_ptw: bool = True  # True = send the 4th (PTW) parameter; on ERROR OptimPy retries without it

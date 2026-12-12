@@ -8,7 +8,7 @@ The sequence is exactly the one requested, in this order:
     AT+GTRRCREL=2                    local quick RRC release (RAI-like fast release after the last packet)
     [PSM yes]  AT+CPSMS=1,,,"01011111","00000011"     request T3412 / T3324
     [PSM no]   AT+CPSMS=0                              make sure PSM from an earlier test is off
-    [eDRX yes] AT+CEDRXS=1,4,"0101","0000"            Cat-M: 81.92 s cycle (+ PTW nibble)
+    [eDRX yes] AT+CEDRXS=1,4,"0101","0001"            Cat-M: 81.92 s cycle (+ PTW nibble)
                AT+CEDRXS=1,5,"0111","0011"            NB-IoT: 122.88 s cycle, 10.24 s PTW
     [eDRX no]  AT+CEDRXS=0                             make sure eDRX from an earlier test is off
     AT+GTLPMMODE=2,1                 DTR pin controls UART sleep (DTR low = sleep allowed, high = awake)
