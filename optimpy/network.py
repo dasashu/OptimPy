@@ -1,0 +1,100 @@
+"""Network helpers shared by all use cases: registration, data call and UDP transfer.
+
+AT sequence used (Fibocom MTC TCP/UDP application guide V1.4 + TCP/UDP AT manual V2.0):
+    AT+CEREG?                         -> wait for <stat> 1 (home) or 5 (roaming)
+    AT+MIPCALL?                       -> is the internal data call (PDP, cid 1) already up?
+    AT+MIPCALL=1                      -> OK, then async URC "+MIPCALL: <local IP>"
+    AT+MIPOPEN=<id>,,"<ip>",<port>,1  -> OK, then async URC "+MIPOPEN: <id>,1"  (protocol 1 = IPv4 UDP)
+    AT+MIPSEND=<id>,"<hex data>"      -> "+MIPSEND: <id>,0,<free>" OK  (data stored in the socket buffer)
+    AT+MIPPUSH=<id>,"<ip>",<port>     -> "+MIPPUSH: <id>,0" OK         (datagram handed to the stack)
+    AT+MIPCLOSE=<id>                  -> OK, then "+MIPCLOSE: <id>,0"
+Note: for MQ771 AT+MIPCALL only supports <operation>[,<cid>] - the APN comes from AT+CGDCONT.
+"""
+
+from __future__ import annotations  # modern type hints
+
+import re  # parsing of +CEREG answers
+import time  # timeouts
+
+from .settings import decode_gprs_timer, human_time, T3324_UNITS_S, T3412_UNITS_S  # timer decoding
+
+
+def parse_cereg(line: str) -> dict:
+    """Parse a +CEREG line (read answer or URC, CEREG mode 4) into a dict."""
+    body = line.split(":", 1)[1].strip()  # text after "+CEREG:"
+    parts = [p.strip().strip('"') for p in body.split(",")]  # comma separated fields without quotes
+    info = {}  # result
+    # The read answer starts with <n>; the URC does not. A read answer has <n> then <stat>.
+    # We recognise the read answer by the 2nd field being a 1-digit stat while the 3rd is a quoted TAC.
+    if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit() and len(parts[1]) == 1:  # "n,stat,..." form
+        parts = parts[1:]  # drop <n>
+    info["stat"] = int(parts[0]) if parts and parts[0].isdigit() else -1  # registration status
+    if len(parts) > 1:  # tracking area code present
+        info["tac"] = parts[1]  # TAC (hex string)
+    if len(parts) > 2:  # cell id present
+        info["ci"] = parts[2]  # cell id (hex string)
+    if len(parts) > 3 and parts[3].isdigit():  # access technology present
+        info["act"] = {7: "Cat-M (E-UTRAN)", 9: "NB-IoT (E-UTRAN NB-S1)"}.get(int(parts[3]), parts[3])  # 27.007 <AcT>
+    bits = [p for p in parts[4:] if re.fullmatch(r"[01]{8}", p)]  # the last 8-bit strings are Active-Time and Periodic-TAU
+    if len(bits) >= 2:  # both timers present (network granted values)
+        info["active_time"] = f'"{bits[-2]}" = {human_time(decode_gprs_timer(bits[-2], T3324_UNITS_S))}'  # T3324 granted
+        info["periodic_tau"] = f'"{bits[-1]}" = {human_time(decode_gprs_timer(bits[-1], T3412_UNITS_S))}'  # T3412 granted
+    return info  # parsed fields
+
+
+def wait_registered(at, timeout_s: float) -> dict | None:
+    """Poll AT+CEREG? every 2 s until stat is 1 or 5. Return the parsed info or None on timeout."""
+    deadline = time.time() + timeout_s  # absolute timeout
+    while time.time() < deadline:  # keep polling
+        resp = at.send("AT+CEREG?", timeout=3)  # read registration status
+        line = resp.first("+CEREG:")  # the answer line
+        if line:  # got an answer
+            info = parse_cereg(line)  # decode it
+            if info.get("stat") in (1, 5):  # 1 = registered home, 5 = registered roaming
+                return info  # done
+        time.sleep(2)  # wait before the next poll
+    return None  # never registered
+
+
+def ensure_data_call(at, timeout_s: float = 60) -> str | None:
+    """Make sure the internal data call is active and return the local IP address (or None)."""
+    resp = at.send("AT+MIPCALL?", timeout=3)  # query the call state: +MIPCALL: <status>[,<ip>]
+    line = resp.first("+MIPCALL:")  # answer line
+    if line:  # got one
+        fields = [f.strip() for f in line.split(":", 1)[1].split(",")]  # split the fields
+        if fields and fields[0] == "1" and len(fields) > 1:  # status 1 = connected, IP present
+            return fields[1]  # already connected: reuse the IP
+    start = time.time()  # reference time for the URC search
+    resp = at.send("AT+MIPCALL=1", timeout=10)  # activate the internal PDP (cid 1, APN from AT+CGDCONT)
+    if not resp.ok:  # command refused
+        return None  # caller reports the failure
+    match = at.wait_for(r"^\+MIPCALL:\s*([0-9a-fA-F\.:]+)", timeout=timeout_s, since=start)  # async URC with the IP
+    if not match or match.group(1) == "0":  # no URC or "+MIPCALL: 0" (activation failed)
+        return None  # failure
+    return match.group(1)  # local IP address
+
+
+def udp_send(at, socket_id: int, server_ip: str, server_port: int, payload: bytes, timeout_s: float = 15) -> dict:
+    """Open a UDP socket, send one datagram, close the socket. Returns a dict with timings / result."""
+    result = {"ok": False, "bytes": len(payload), "step": ""}  # result container
+    t0 = time.time()  # start time
+    start = time.time()  # reference for the URC search
+    resp = at.send(f'AT+MIPOPEN={socket_id},,"{server_ip}",{server_port},1', timeout=5)  # protocol 1 = IPv4 UDP
+    if not resp.ok:  # refused (e.g. socket already open)
+        result["step"] = f"MIPOPEN {resp.final}"  # remember where it failed
+        return result  # stop here
+    if not at.wait_for(rf"^\+MIPOPEN:\s*{socket_id},1", timeout=timeout_s, since=start):  # wait for "socket active"
+        result["step"] = "MIPOPEN no +MIPOPEN: <id>,1"  # failure reason
+        at.send(f"AT+MIPCLOSE={socket_id}", timeout=5, quiet_error=True)  # clean up anyway
+        return result  # stop here
+    resp = at.send(f'AT+MIPSEND={socket_id},"{payload.hex().upper()}"', timeout=5)  # store data (hex encoded)
+    if not resp.ok:  # refused
+        result["step"] = f"MIPSEND {resp.final}"  # failure reason
+    else:  # data stored
+        resp = at.send(f'AT+MIPPUSH={socket_id},"{server_ip}",{server_port}', timeout=10)  # send the datagram now
+        line = resp.first("+MIPPUSH:")  # "+MIPPUSH: <id>,<status>[,<len>]"
+        result["ok"] = bool(resp.ok and line and line.split(":")[1].split(",")[1].strip() == "0")  # status 0 = success
+        result["step"] = "sent" if result["ok"] else f"MIPPUSH {resp.final} {line or ''}"  # outcome
+    at.send(f"AT+MIPCLOSE={socket_id}", timeout=5, quiet_error=True)  # close the socket (frees it for the next cycle)
+    result["duration_s"] = round(time.time() - t0, 3)  # host-side duration of the transfer
+    return result  # outcome

@@ -1,0 +1,135 @@
+"""OptimPy - main entry point.
+
+Run from VS Code (F5, launch configurations in .vscode/launch.json) or from a terminal:
+    python main.py                      interactive run with PPK2 + module
+    python main.py --config cfg.json    repeat a run without questions
+    python main.py --simulate           demo without hardware (built-in simulator)
+
+Flow:
+    Step 0  ask ports -> open module UART at 115200 -> PPK2 source meter ON -> start measuring
+    Step 1  questions 1..5 -> one-time AT configuration (CFUN=0 ... CFUN=1)
+    Step 2  run the selected use case (2.1 / 2.2 / 2.3) in a worker thread for N cycles
+    Step 3  write the HTML summary (+ CSV, AT log) and open it in the browser
+"""
+
+from __future__ import annotations  # modern type hints
+
+import argparse  # command line options
+import os  # folders
+import sys  # exit codes
+import threading  # worker thread + stop event
+import time  # timestamps
+import webbrowser  # open the report at the end
+
+from optimpy import __version__  # application version
+from optimpy.settings import OptimPyConfig  # configuration object
+from optimpy.console_setup import ask_step0, ask_step1  # interactive questions
+from optimpy.at_client import ATClient  # AT driver with logging
+from optimpy.ppk2_controller import PPK2Controller  # PPK2 power + measurement
+from optimpy.dtr_control import DtrController  # DTR wake / sleep
+from optimpy.module_config import run_initial_configuration  # Step 1 AT sequence
+from optimpy.use_cases import REGISTRY  # use case files
+from optimpy.use_cases.base import RunContext  # context passed to the use cases
+from optimpy.report import build_report  # HTML summary
+
+
+def parse_args():
+    """Command line options."""
+    p = argparse.ArgumentParser(description="OptimPy - PPK2 power profiling for Fibocom MQ771 / LE270")  # parser
+    p.add_argument("--config", help="JSON file saved by a previous run (skips the questions)")  # repeat a run
+    p.add_argument("--simulate", action="store_true", help="use the built-in module + PPK2 simulator")  # demo mode
+    p.add_argument("--no-browser", action="store_true", help="do not open the report automatically")  # CI / headless
+    p.add_argument("--logs", default="logs", help="folder for run outputs (default: logs)")  # output folder
+    return p.parse_args()  # parsed options
+
+
+def main() -> int:
+    """Run OptimPy. Returns the process exit code."""
+    args = parse_args()  # read options
+    print(f"OptimPy {__version__} - cellular power profiling with Nordic PPK2")  # banner
+    started = time.time()  # run start time
+    run_dir = os.path.join(args.logs, time.strftime("%Y%m%d_%H%M%S"))  # one folder per run
+    os.makedirs(run_dir, exist_ok=True)  # create it
+    cfg = OptimPyConfig.load(args.config) if args.config else OptimPyConfig()  # load or default settings
+    if args.simulate:  # command line forces simulation
+        cfg.simulate = True  # remember it in the saved config / report
+
+    # ------------------------------------------------------------ Step 0: ports and power
+    if not args.config:  # interactive mode
+        ask_step0(cfg)  # module port, PPK2 port, voltage
+    world = None  # simulator state (simulation only)
+    serial_factory = None  # real serial port by default
+    sim_ppk = None  # real PPK2 by default
+    if cfg.simulate:  # build the simulator
+        from optimpy.simulator import SimWorld, FakeModuleSerial, SimPPK2  # simulator classes
+        world = SimWorld()  # shared state
+        serial_factory = lambda: FakeModuleSerial(world, cfg.module)  # fake UART
+        sim_ppk = SimPPK2(world)  # fake PPK2
+    at = ATClient(cfg.module_port, os.path.join(run_dir, "at_log.txt"), baudrate=115200, serial_factory=serial_factory)  # AT driver
+    at.open(initial_dtr=DtrController.serial_dtr_for(True, cfg.dtr_inverted_by_board))  # open at 115200 with DTR HIGH (awake)
+    ppk = PPK2Controller(cfg.ppk2_port, cfg.ppk2_source_mv, dtr_channel=cfg.ppk2_dtr_channel, simulator=sim_ppk)  # PPK2 wrapper
+    dtr = DtrController(at, cfg.dtr_backend, cfg.dtr_inverted_by_board, ppk2=ppk, settle_s=cfg.wake_settle_s)  # DTR control
+    stop = threading.Event()  # Ctrl+C flag
+    results = []  # use case results
+    config_summary = {"commands": []}  # Step 1 answers
+    uc = None  # selected use case module
+    try:
+        ppk.connect()  # open PPK2, calibration, source meter, voltage
+        ppk.start()  # start streaming samples
+        ppk.power_on()  # Step 0: PPK2 powers the module
+        dtr.wake()  # DTR HIGH so the module UART is awake
+
+        # -------------------------------------------------------- Step 1: questions + AT configuration
+        if not args.config:  # interactive mode
+            ask_step1(cfg)  # questions 1..5 + UDP server
+        cfg.save(os.path.join(run_dir, "config.json"))  # keep the settings with the results
+        if cfg.udp_server_ip in ("", "0.0.0.0") and not cfg.simulate:  # placeholder still set
+            print("WARNING: UDP server IP is the placeholder 0.0.0.0 - set udp_server_ip to your server")  # warn
+        if cfg.module == "MQ771" and world is not None:  # simulator RRC release timing per module
+            world.rrc_release_s = cfg.rrc_release_value * 0.5  # MQ771 unit 0.5 s
+        elif world is not None:  # LE270
+            world.rrc_release_s = cfg.rrc_release_value * 1.0  # LE270 unit 1 s
+        print("\nWaiting for the module to answer AT ...")  # progress
+        if not at.ping(cfg.boot_timeout_s):  # module silent
+            print("ERROR: module does not answer on", cfg.module_port)  # error
+            return 2  # exit code 2 = no module
+        config_summary = run_initial_configuration(at, cfg)  # Step 1 AT sequence (once)
+        if not config_summary["ok"]:  # something failed
+            print("WARNING: some configuration commands failed - see the AT log; continuing")  # warn
+
+        # -------------------------------------------------------- Step 2: use case in a worker thread
+        uc = REGISTRY[cfg.use_case]  # selected use case file
+        ctx = RunContext(cfg=cfg, at=at, ppk=ppk, dtr=dtr, stop=stop)  # shared context
+        holder = {}  # receives the results from the thread
+
+        def worker():  # thread body
+            holder["results"] = uc.run(ctx)  # run all cycles
+
+        thread = threading.Thread(target=worker, name=f"usecase-{cfg.use_case}", daemon=True)  # worker thread
+        print(f"\nStarting use case {uc.NAME}, {cfg.cycles} cycles. Ctrl+C stops after the current step.")  # progress
+        thread.start()  # start it
+        try:
+            while thread.is_alive():  # wait for the thread
+                thread.join(timeout=0.5)  # short joins keep Ctrl+C responsive
+        except KeyboardInterrupt:  # Ctrl+C
+            print("\nStopping ... (finishing the current step)")  # inform
+            stop.set()  # ask the use case to stop
+            thread.join(timeout=60)  # let it finish its step
+        results = holder.get("results", [])  # collected results
+    finally:
+        # -------------------------------------------------------- clean up and Step 3: report
+        try:
+            ppk.stop()  # stop streaming
+        except Exception as exc:  # PPK2 lost
+            print("PPK2 stop failed:", exc)  # report
+        ppk.close()  # power off the module and release the PPK2
+        at.close()  # close the UART and the AT log
+    path = build_report(run_dir, cfg, results, config_summary, at, started, uc.NAME if uc else "")  # HTML summary
+    print(f"\nReport: {os.path.abspath(path)}")  # where it is
+    if not args.no_browser:  # open it
+        webbrowser.open("file://" + os.path.abspath(path))  # default browser
+    return 0 if results and all(r.ok for r in results) else 1  # exit code 0 only if every cycle passed
+
+
+if __name__ == "__main__":  # executed as a script
+    sys.exit(main())  # run and return the exit code

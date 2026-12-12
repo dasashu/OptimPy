@@ -1,0 +1,167 @@
+"""OptimPy settings: one configuration object shared by every part of the application.
+
+Every value the user enters in Step 0 / Step 1 is stored in an OptimPyConfig instance.
+The instance is saved as JSON in the run folder so a test can be repeated with
+`python main.py --config <file>.json` (no questions asked the second time).
+"""
+
+from __future__ import annotations  # allow "list[str]" style type hints on older Python 3 versions
+
+import json  # used to save / load the configuration as a JSON file
+from dataclasses import dataclass, field, asdict  # dataclass gives us a typed, printable settings container
+
+# ---------------------------------------------------------------------------
+# Constant values taken from the Fibocom documentation
+# ---------------------------------------------------------------------------
+
+SUPPORTED_MODULES = ("MQ771", "LE270")  # the two modules whose AT guides were supplied with the project
+
+UART_BAUDRATE = 115200  # module MAIN_UART baud rate requested by the user (8N1, no flow control)
+
+USE_CASES = {  # predefined use cases the user picks from in Step 1, question 5
+    "2.1": "Power On -> UDP data -> Power Off (PPK2 cuts the module supply)",  # use case 2.1
+    "2.2": "Power On -> UDP data -> PSM, wake by DTR after the wait time",  # use case 2.2
+    "2.3": "Power On -> UDP data -> eDRX, wake by DTR after the wait time",  # use case 2.3
+}
+
+# T3412 / Periodic-TAU unit table (bits 8..6 of the GPRS Timer 3 IE, 3GPP TS 24.008 10.5.7.4a,
+# also listed in the Fibocom PSM application guide, section 2.1). Values are seconds per unit step.
+T3412_UNITS_S = {
+    0b000: 10 * 60,  # 000 -> 10 minutes per step
+    0b001: 60 * 60,  # 001 -> 1 hour per step
+    0b010: 10 * 3600,  # 010 -> 10 hours per step
+    0b011: 2,  # 011 -> 2 seconds per step
+    0b100: 30,  # 100 -> 30 seconds per step
+    0b101: 60,  # 101 -> 1 minute per step
+    0b110: 320 * 3600,  # 110 -> 320 hours per step (LE series only according to the guide)
+    0b111: None,  # 111 -> timer deactivated
+}
+
+# T3324 / Active-Time unit table (bits 8..6 of the GPRS Timer 2 IE, 3GPP TS 24.008 10.5.7.3).
+T3324_UNITS_S = {
+    0b000: 2,  # 000 -> 2 seconds per step
+    0b001: 60,  # 001 -> 1 minute per step
+    0b010: 6 * 60,  # 010 -> 1 decihour (6 minutes) per step
+    0b111: None,  # 111 -> timer deactivated
+}
+
+# eDRX cycle table for E-UTRAN (Requested_eDRX_value, 4-bit nibble, Fibocom eDRX guide section 3.1)
+EDRX_CYCLE_S = {
+    "0000": 5.12, "0001": 10.24, "0010": 20.48, "0011": 40.96,  # short eDRX cycles
+    "0100": 61.44, "0101": 81.92, "0110": 102.4, "0111": 122.88,  # medium eDRX cycles
+    "1000": 143.36, "1001": 163.84, "1010": 327.68, "1011": 655.36,  # long eDRX cycles
+    "1100": 1310.72, "1101": 2621.44, "1110": 5242.88, "1111": 10485.76,  # very long eDRX cycles
+}
+
+# Paging Time Window table (3GPP TS 24.008 table 10.5.5.32): LTE-M uses 1.28 s steps, NB-IoT 2.56 s steps
+PTW_STEP_S = {4: 1.28, 5: 2.56}  # key = AcT-type used in AT+CEDRXS (4 = Cat-M / WB-S1, 5 = NB-IoT / NB-S1)
+
+
+def decode_gprs_timer(bits: str, units: dict) -> float | None:
+    """Convert an 8-bit timer string such as "01011111" into seconds (None = deactivated)."""
+    value = int(bits, 2)  # turn the binary string into an integer (e.g. "00000011" -> 3)
+    unit = (value >> 5) & 0b111  # bits 8..6 select the unit
+    count = value & 0b11111  # bits 5..1 hold the multiplier (0..31)
+    step = units.get(unit)  # look up the number of seconds per step for this unit
+    if step is None:  # unit 111 or unknown unit means the timer is switched off
+        return None  # report "deactivated"
+    return float(step * count)  # final timer value in seconds
+
+
+def human_time(seconds: float | None) -> str:
+    """Format a number of seconds as a short human readable string (e.g. 310 h = 12.9 days)."""
+    if seconds is None:  # deactivated timer
+        return "deactivated"  # nothing more to say
+    if seconds < 120:  # under two minutes: show seconds
+        return f"{seconds:g} s"  # e.g. "6 s"
+    if seconds < 2 * 3600:  # under two hours: show minutes
+        return f"{seconds / 60:g} min"  # e.g. "4 min"
+    if seconds < 48 * 3600:  # under two days: show hours
+        return f"{seconds / 3600:g} h"  # e.g. "10 h"
+    return f"{seconds / 3600:g} h ({seconds / 86400:.1f} days)"  # long timers: hours and days
+
+
+@dataclass
+class OptimPyConfig:
+    """All settings gathered in Step 0 and Step 1 (see README section "Configuration")."""
+
+    # ---------------- Step 0: ports and PPK2 power supply ----------------
+    module_port: str = "COM3"  # COM port of the module MAIN_UART on the ADP board (115200 8N1)
+    ppk2_port: str = ""  # COM port of the PPK2 ("" = auto-detect with ppk2_api.list_devices())
+    ppk2_source_mv: int = 3800  # PPK2 source-meter output voltage in mV (MQ771 VBAT 3.3-4.5 V, typ. 3.8 V)
+
+    # ---------------- Step 1: questions 1 to 5 ----------------
+    module: str = "MQ771"  # question 1: module name, MQ771 or LE270
+    psm_enabled: bool = False  # question 2: PSM required (yes / no)
+    edrx_enabled: bool = False  # question 3: eDRX required (yes / no)
+    cycles: int = 3  # question 4: how many times the selected use case is repeated
+    use_case: str = "2.1"  # question 5: selected use case ("2.1", "2.2" or "2.3")
+
+    # ---------------- Step 1, item 6: generic AT start-up values ----------------
+    apn: str = ""  # APN written with AT+CGDCONT=1,"IP","<apn>" ("" = network provided APN)
+    cereg_mode: int = 4  # AT+CEREG=4 -> URC with Active-Time and Periodic-TAU (PSM information)
+    cmee_mode: int = 2  # AT+CMEE=2 -> verbose "+CME ERROR: <text>" error messages
+    rrc_release_value: int = 2  # AT+GTRRCREL=2 -> local RRC fast release (MQ771: 2 x 0.5 s = 1 s, LE270: 2 x 1 s = 2 s)
+
+    # PSM timers (question 2). Defaults are exactly the strings requested by the user.
+    psm_t3412_bits: str = "01011111"  # Requested_Periodic-TAU (T3412): unit 010 (10 h) x 31 = 310 h (~12.9 days)
+    psm_t3324_bits: str = "00000011"  # Requested_Active-Time (T3324): unit 000 (2 s) x 3 = 6 s (closest to 5 s)
+
+    # eDRX timers (question 3). Defaults are exactly the values requested by the user.
+    edrx_catm_cycle: str = "0101"  # Cat-M (AcT 4): 81.92 s eDRX cycle
+    edrx_catm_ptw: str = "0000"  # Cat-M paging time window: (0+1) x 1.28 s (the user note says 2.56 s, see README)
+    edrx_nb_cycle: str = "0111"  # NB-IoT (AcT 5): 122.88 s eDRX cycle
+    edrx_nb_ptw: str = "0011"  # NB-IoT paging time window: (3+1) x 2.56 s = 10.24 s
+    edrx_send_ptw: bool = True  # True = send the 4th (PTW) parameter; on ERROR OptimPy retries without it
+
+    lpm_dtr_mode: str = "2,1"  # AT+GTLPMMODE=2,1 -> DTR pin controls UART sleep: DTR low = sleep, DTR high = awake
+
+    # ---------------- Use case timing ----------------
+    sleep_wait_s: float = 240.0  # use cases 2.2 / 2.3: time the module stays in PSM / eDRX before DTR wakes it (4 min)
+    off_time_s: float = 10.0  # use case 2.1: time the module stays powered off between two cycles
+    boot_timeout_s: float = 30.0  # max time to wait for the module to answer "AT" after power on
+    attach_timeout_s: float = 180.0  # max time to wait for +CEREG stat 1 (home) or 5 (roaming)
+    wake_settle_s: float = 0.5  # delay after DTR goes high before the first AT command (Fibocom sleep guide 3.1.1)
+
+    # ---------------- UDP traffic ----------------
+    udp_server_ip: str = "0.0.0.0"  # PLACEHOLDER: public IP of your UDP echo / collector server
+    udp_server_port: int = 5000  # PLACEHOLDER: UDP port of your server
+    udp_payload_text: str = "OptimPy cycle {cycle}"  # text sent in each datagram ({cycle} is replaced by the cycle number)
+    udp_socket_id: int = 1  # +MIPOPEN socket id (1..6)
+
+    # ---------------- DTR control ----------------
+    dtr_backend: str = "uart_dtr"  # "uart_dtr" = USB-UART DTR line of the module COM port, "manual" = operator toggles it
+    dtr_inverted_by_board: bool = False  # False: pyserial dtr=True drives the TTL pin LOW (standard USB-UART behaviour)
+    ppk2_dtr_channel: int = 0  # PPK2 logic input (D0..D7) wired to the module DTR pin to record its level
+
+    # ---------------- Report ----------------
+    battery_mah: float = 2400.0  # battery capacity used for the battery-life projection in the HTML report
+    simulate: bool = False  # True = run with the built-in module + PPK2 simulator (no hardware needed)
+
+    extra: dict = field(default_factory=dict)  # free space for future options without breaking old JSON files
+
+    def save(self, path: str) -> None:
+        """Write the configuration to a JSON file."""
+        with open(path, "w", encoding="utf-8") as fh:  # open the file for writing as UTF-8 text
+            json.dump(asdict(self), fh, indent=2)  # dump every field, pretty printed
+
+    @classmethod
+    def load(cls, path: str) -> "OptimPyConfig":
+        """Read a configuration previously written by save()."""
+        with open(path, "r", encoding="utf-8") as fh:  # open the JSON file
+            data = json.load(fh)  # parse it into a dict
+        known = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}  # ignore unknown keys
+        return cls(**known)  # build the dataclass from the known keys
+
+    def describe_timers(self) -> dict:
+        """Return the PSM / eDRX settings decoded into human readable values (used in console + report)."""
+        t3412 = decode_gprs_timer(self.psm_t3412_bits, T3412_UNITS_S)  # decode requested periodic TAU
+        t3324 = decode_gprs_timer(self.psm_t3324_bits, T3324_UNITS_S)  # decode requested active time
+        return {  # dictionary of label -> text
+            "T3412 (Periodic-TAU) requested": f'"{self.psm_t3412_bits}" = {human_time(t3412)}',
+            "T3324 (Active-Time) requested": f'"{self.psm_t3324_bits}" = {human_time(t3324)}',
+            "eDRX Cat-M requested": f'cycle "{self.edrx_catm_cycle}" = {EDRX_CYCLE_S[self.edrx_catm_cycle]} s, '
+                                    f'PTW "{self.edrx_catm_ptw}" = {(int(self.edrx_catm_ptw, 2) + 1) * PTW_STEP_S[4]:g} s',
+            "eDRX NB-IoT requested": f'cycle "{self.edrx_nb_cycle}" = {EDRX_CYCLE_S[self.edrx_nb_cycle]} s, '
+                                     f'PTW "{self.edrx_nb_ptw}" = {(int(self.edrx_nb_ptw, 2) + 1) * PTW_STEP_S[5]:g} s',
+        }

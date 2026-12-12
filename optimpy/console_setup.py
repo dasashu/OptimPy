@@ -1,0 +1,95 @@
+"""Interactive questions for Step 0 (ports) and Step 1 (module, PSM, eDRX, cycles, use case).
+
+Every question shows a default in [brackets]; pressing Enter keeps it.
+"""
+
+from __future__ import annotations  # modern type hints
+
+from .settings import OptimPyConfig, SUPPORTED_MODULES, USE_CASES, EDRX_CYCLE_S  # settings and tables
+
+
+def ask(prompt: str, default=None, choices=None, cast=str):
+    """Ask one question until a valid answer is given."""
+    while True:  # repeat on invalid input
+        suffix = f" [{default}]" if default not in (None, "") else ""  # show the default
+        raw = input(f"{prompt}{suffix}: ").strip()  # read the answer
+        if raw == "" and default is not None:  # Enter = keep default
+            raw = str(default)  # use the default
+        if choices and raw.upper() not in [c.upper() for c in choices]:  # not one of the allowed answers
+            print(f"  Please answer one of: {', '.join(choices)}")  # help text
+            continue  # ask again
+        try:
+            return cast(raw)  # convert (int, float, str)
+        except ValueError:  # conversion failed
+            print("  Invalid value, try again.")  # help text
+
+
+def ask_yes_no(prompt: str, default: bool) -> bool:
+    """Ask a yes / no question."""
+    answer = ask(prompt + " (y/n)", "y" if default else "n", choices=["y", "n", "yes", "no"])  # read y/n
+    return answer.lower().startswith("y")  # True for y / yes
+
+
+def list_serial_ports() -> list:
+    """Return the COM ports present on this PC as (device, description)."""
+    try:
+        from serial.tools import list_ports  # pyserial port enumeration
+        return [(p.device, p.description) for p in list_ports.comports()]  # every port
+    except Exception:  # pyserial missing
+        return []  # nothing to show
+
+
+def ask_step0(cfg: OptimPyConfig) -> None:
+    """Step 0: choose the module COM port (opened at 115200) and the PPK2 port / voltage."""
+    print("\n=== Step 0 - Ports and power ===")  # section title
+    ports = list_serial_ports()  # available ports
+    for dev, desc in ports:  # print them
+        print(f"  {dev:<14} {desc}")  # one per line
+    cfg.module_port = ask("Module AT port (MAIN_UART on the ADP board, opened at 115200 baud)", cfg.module_port)  # module COM port
+    cfg.ppk2_port = ask("PPK2 port (Enter = auto-detect)", cfg.ppk2_port or "auto")  # PPK2 COM port
+    if cfg.ppk2_port.lower() == "auto":  # auto-detect requested
+        cfg.ppk2_port = ""  # empty = auto-detect
+    cfg.ppk2_source_mv = ask("PPK2 supply voltage to the module VBAT in mV (800-5000)", cfg.ppk2_source_mv, cast=int)  # VOUT
+    if not 800 <= cfg.ppk2_source_mv <= 5000:  # outside the PPK2 source-meter range
+        print("  PPK2 range is 800-5000 mV, using 3800 mV")  # warn
+        cfg.ppk2_source_mv = 3800  # safe default
+
+
+def _ask_nibble(prompt: str, default: str) -> str:
+    """Ask for a 4-bit string such as 0101."""
+    while True:  # repeat on invalid input
+        value = ask(prompt, default)  # read the answer
+        if len(value) == 4 and set(value) <= {"0", "1"}:  # exactly four binary digits
+            return value  # valid
+        print("  Enter 4 binary digits, e.g. 0101")  # help text
+
+
+def ask_step1(cfg: OptimPyConfig) -> None:
+    """Step 1: questions 1 to 5 plus the UDP server needed by every use case."""
+    print("\n=== Step 1 - Configuration (asked once) ===")  # section title
+    cfg.module = ask("1. Module name", cfg.module, choices=list(SUPPORTED_MODULES)).upper()  # question 1
+    cfg.psm_enabled = ask_yes_no("2. PSM required?", cfg.psm_enabled)  # question 2
+    if cfg.psm_enabled:  # show / allow editing the timers
+        timers = cfg.describe_timers()  # decoded timers
+        print(f"   T3412 {timers['T3412 (Periodic-TAU) requested']}, T3324 {timers['T3324 (Active-Time) requested']}")  # show them
+        if not ask_yes_no("   Keep these PSM timers?", True):  # user wants other values
+            cfg.psm_t3412_bits = ask("   T3412 8-bit string", cfg.psm_t3412_bits)  # periodic TAU
+            cfg.psm_t3324_bits = ask("   T3324 8-bit string", cfg.psm_t3324_bits)  # active time
+    cfg.edrx_enabled = ask_yes_no("3. eDRX required?", cfg.edrx_enabled)  # question 3
+    if cfg.edrx_enabled:  # ask the eDRX timers
+        print("   eDRX cycle values: " + ", ".join(f"{k}={v}s" for k, v in EDRX_CYCLE_S.items()))  # help table
+        cfg.edrx_catm_cycle = _ask_nibble("   Cat-M eDRX cycle", cfg.edrx_catm_cycle)  # Cat-M cycle
+        cfg.edrx_catm_ptw = _ask_nibble("   Cat-M PTW (n+1) x 1.28 s", cfg.edrx_catm_ptw)  # Cat-M PTW
+        cfg.edrx_nb_cycle = _ask_nibble("   NB-IoT eDRX cycle", cfg.edrx_nb_cycle)  # NB-IoT cycle
+        cfg.edrx_nb_ptw = _ask_nibble("   NB-IoT PTW (n+1) x 2.56 s", cfg.edrx_nb_ptw)  # NB-IoT PTW
+    cfg.cycles = ask("4. How many cycles of the use case", cfg.cycles, cast=int)  # question 4
+    for key, text in USE_CASES.items():  # list the use cases
+        print(f"   {key}  {text}")  # one per line
+    cfg.use_case = ask("5. Which use case", cfg.use_case, choices=list(USE_CASES))  # question 5
+    if cfg.use_case in ("2.2", "2.3"):  # sleep use cases
+        cfg.sleep_wait_s = ask("   Sleep time before DTR wake-up (s)", cfg.sleep_wait_s, cast=float)  # 240 s default
+    else:  # power-off use case
+        cfg.off_time_s = ask("   Power-off time between cycles (s)", cfg.off_time_s, cast=float)  # off time
+    cfg.apn = ask('APN for AT+CGDCONT=1,"IP","<apn>" (Enter = empty, network provided)', cfg.apn or "")  # APN
+    cfg.udp_server_ip = ask("UDP server IP address", cfg.udp_server_ip)  # UDP server
+    cfg.udp_server_port = ask("UDP server port", cfg.udp_server_port, cast=int)  # UDP port

@@ -1,0 +1,4 @@
+{
+  // Recommended VS Code extensions for OptimPy
+  "recommendations": ["ms-python.python", "ms-python.debugpy"]
+}

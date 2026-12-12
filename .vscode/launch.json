@@ -1,0 +1,32 @@
+{
+  // VS Code debug / run configurations for OptimPy (Run and Debug panel or F5)
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "OptimPy: interactive run (PPK2 + module)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/main.py",
+      "console": "integratedTerminal",
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "OptimPy: repeat run from config_example.json",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/main.py",
+      "args": ["--config", "${workspaceFolder}/config_example.json"],
+      "console": "integratedTerminal",
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "OptimPy: simulator demo (no hardware)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/main.py",
+      "args": ["--simulate"],
+      "console": "integratedTerminal",
+      "cwd": "${workspaceFolder}"
+    }
+  ]
+}

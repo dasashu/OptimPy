@@ -1,0 +1,6 @@
+{
+  // Use the project virtual environment created with: python -m venv .venv
+  "python.defaultInterpreterPath": "${workspaceFolder}/.venv/Scripts/python.exe",
+  "python.terminal.activateEnvironment": true,
+  "files.exclude": { "**/__pycache__": true }
+}

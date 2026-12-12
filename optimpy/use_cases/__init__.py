@@ -1,0 +1,9 @@
+"""Use case registry: maps the use case id chosen in Step 1 to its module (one file per use case)."""
+
+from . import uc_2_1_power_off, uc_2_2_psm, uc_2_3_edrx  # the three use case files
+
+REGISTRY = {  # id -> module with NAME and run(ctx)
+    "2.1": uc_2_1_power_off,  # Power On -> UDP -> Power Off
+    "2.2": uc_2_2_psm,  # Power On -> UDP -> PSM
+    "2.3": uc_2_3_edrx,  # Power On -> UDP -> eDRX
+}

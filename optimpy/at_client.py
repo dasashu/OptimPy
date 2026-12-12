@@ -1,0 +1,219 @@
+"""AT command driver for the Fibocom module MAIN_UART with full AT logging.
+
+* A background thread reads every byte the module sends and splits it into lines.
+* Every command sent (TX) and every line received (RX), including unsolicited result
+  codes (URC) such as +CEREG or +MIPCALL, is written with a millisecond timestamp to
+  the AT log file of the run (logs/<run>/at_log.txt).
+* send() waits for the final result code (OK / ERROR / +CME ERROR) of a command.
+* wait_for() waits for an asynchronous URC (for example "+MIPCALL: <ip>" after
+  AT+MIPCALL=1, which the Fibocom TCP/UDP manual describes as an async command).
+"""
+
+from __future__ import annotations  # modern type hints
+
+import re  # regular expressions used to match URCs
+import threading  # reader thread + locks
+import time  # timestamps and timeouts
+from dataclasses import dataclass, field  # small result container
+
+FINAL_OK = ("OK",)  # final result code for success (3GPP TS 27.007 / V.250)
+FINAL_ERROR_PREFIXES = ("ERROR", "+CME ERROR", "+CMS ERROR")  # final result codes for failure
+
+
+@dataclass
+class ATResponse:
+    """Result of one AT command."""
+
+    command: str  # the command that was sent, e.g. AT+CFUN=1
+    lines: list = field(default_factory=list)  # information lines returned before the final result
+    ok: bool = False  # True when the final result code was OK
+    final: str = ""  # the final result code text (OK, ERROR, +CME ERROR: ...)
+    duration_s: float = 0.0  # time between sending the command and the final result
+    t_start: float = 0.0  # time.time() when the command was written (used by wait_for(since=...))
+
+    def first(self, prefix: str) -> str | None:
+        """Return the first response line that starts with prefix (or None)."""
+        for line in self.lines:  # walk through the information lines
+            if line.startswith(prefix):  # match on the prefix, e.g. "+CEREG:"
+                return line  # first match wins
+        return None  # nothing found
+
+
+class ATClient:
+    """Serial AT client. One instance drives the module COM port at 115200 baud."""
+
+    def __init__(self, port: str, log_path: str, baudrate: int = 115200, serial_factory=None, echo_console=True):
+        self.port = port  # COM port name chosen by the user in Step 0 (e.g. COM5 or /dev/ttyUSB0)
+        self.baudrate = baudrate  # 115200 baud as requested
+        self.log_path = log_path  # file that receives every TX / RX line
+        self.serial_factory = serial_factory  # optional callable returning a serial-like object (simulator)
+        self.echo_console = echo_console  # also print AT traffic on the console
+        self.ser = None  # pyserial object, created in open()
+        self._log_fh = None  # open handle on the AT log file
+        self._log_lock = threading.Lock()  # protects concurrent writes to the log file
+        self._cmd_lock = threading.Lock()  # only one AT command may be in flight at a time
+        self._lines = []  # pending lines for the command currently waiting in send()
+        self._lines_cv = threading.Condition()  # wakes send() when a new line arrives
+        self.history = []  # every received line as (timestamp, text): used by wait_for()
+        self._history_lock = threading.Lock()  # protects self.history
+        self._stop = threading.Event()  # set to stop the reader thread
+        self._reader = None  # reader thread object
+        self._rx_buffer = b""  # bytes received but not yet terminated by CR/LF
+        self.stats = {"commands": 0, "errors": 0, "timeouts": 0}  # counters shown in the HTML report
+        self.failed_commands = []  # list of (command, final) for commands that did not return OK
+
+    # ------------------------------------------------------------------ open / close
+    def open(self, initial_dtr: bool | None = None) -> None:
+        """Open the COM port at 115200 8N1 and start the reader thread."""
+        self._log_fh = open(self.log_path, "a", encoding="utf-8")  # append mode so nothing is ever lost
+        self.log("INFO", f"Opening {self.port} at {self.baudrate} baud, 8N1, no flow control")  # header line
+        if self.serial_factory is not None:  # simulator requested
+            self.ser = self.serial_factory()  # build the fake serial port
+        else:  # real hardware
+            import serial  # pyserial, imported here so the simulator works without it installed
+            self.ser = serial.Serial()  # create the object WITHOUT opening it (lets us preset DTR first)
+            self.ser.port = self.port  # COM port name
+            self.ser.baudrate = self.baudrate  # 115200 baud
+            self.ser.bytesize = serial.EIGHTBITS  # 8 data bits
+            self.ser.parity = serial.PARITY_NONE  # no parity
+            self.ser.stopbits = serial.STOPBITS_ONE  # 1 stop bit
+            self.ser.timeout = 0.05  # read() returns after 50 ms if nothing arrives
+            self.ser.write_timeout = 2  # a blocked write raises after 2 s
+            self.ser.rtscts = False  # no hardware flow control (RTS/CTS not used by the ADP wiring)
+            if initial_dtr is not None:  # caller wants a defined DTR state before the port opens
+                self.ser.dtr = initial_dtr  # pyserial applies this value at open() time
+            self.ser.open()  # actually open the port
+        self._stop.clear()  # make sure the reader runs
+        self._reader = threading.Thread(target=self._reader_loop, name="at-reader", daemon=True)  # reader thread
+        self._reader.start()  # start reading module output
+
+    def close(self) -> None:
+        """Stop the reader thread and close the port and the log file."""
+        self._stop.set()  # ask the reader thread to exit
+        if self._reader is not None:  # thread was started
+            self._reader.join(timeout=2)  # wait for it (max 2 s)
+        if self.ser is not None:  # port was opened
+            try:
+                self.ser.close()  # release the COM port
+            except Exception:  # closing a disconnected USB-UART can raise
+                pass  # nothing useful to do
+        self.log("INFO", "Port closed")  # final log line
+        if self._log_fh:  # log file is open
+            self._log_fh.close()  # flush and close it
+            self._log_fh = None  # mark as closed
+
+    # ------------------------------------------------------------------ logging
+    def log(self, direction: str, text: str) -> None:
+        """Write one line to the AT log: '<date time.ms> <DIR> <text>'."""
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime()) + f".{int(time.time() * 1000) % 1000:03d}"  # ms timestamp
+        line = f"{stamp} {direction:<4} {text}"  # fixed width direction column (TX / RX / URC / INFO)
+        with self._log_lock:  # only one thread writes at a time
+            if self._log_fh:  # log file is open
+                self._log_fh.write(line + "\n")  # write the line
+                self._log_fh.flush()  # flush so the file is complete even after a crash
+        if self.echo_console:  # console echo enabled
+            print(line)  # show it to the operator
+
+    # ------------------------------------------------------------------ reader thread
+    def _reader_loop(self) -> None:
+        """Continuously read the UART and dispatch complete lines."""
+        while not self._stop.is_set():  # until close() is called
+            try:
+                waiting = self.ser.in_waiting  # number of bytes already received by the driver
+                chunk = self.ser.read(waiting or 1)  # read them (or block up to the 50 ms timeout for 1 byte)
+            except Exception as exc:  # USB unplugged, port closed while reading, ...
+                if not self._stop.is_set():  # unexpected error
+                    self.log("INFO", f"Serial read error: {exc}")  # record it
+                    time.sleep(0.2)  # avoid a busy loop
+                continue  # try again / exit
+            if not chunk:  # nothing received during the timeout
+                continue  # loop again
+            self._rx_buffer += chunk  # append to the partial-line buffer
+            while True:  # extract every complete line
+                match = re.search(rb"\r\n|\r|\n", self._rx_buffer)  # find the next line terminator
+                if not match:  # no complete line yet
+                    break  # wait for more bytes
+                raw = self._rx_buffer[: match.start()]  # bytes before the terminator
+                self._rx_buffer = self._rx_buffer[match.end():]  # keep the remainder
+                text = raw.decode("utf-8", errors="replace").strip()  # decode, tolerate binary noise
+                if text:  # ignore empty lines (modules send CR LF before and after responses)
+                    self._dispatch(text)  # handle the line
+
+    def _dispatch(self, text: str) -> None:
+        """Store a received line in the history and hand it to a waiting send()."""
+        now = time.time()  # reception time
+        with self._history_lock:  # protect the shared list
+            self.history.append((now, text))  # keep it for wait_for()
+        with self._lines_cv:  # protect the pending-lines list
+            busy = self._cmd_lock.locked()  # is a command currently waiting for its answer?
+            self._lines.append(text)  # queue the line for send()
+            self._lines_cv.notify_all()  # wake send()
+        self.log("RX" if busy else "URC", text)  # lines outside a command are unsolicited result codes
+
+    # ------------------------------------------------------------------ commands
+    def send(self, command: str, timeout: float = 5.0, quiet_error: bool = False) -> ATResponse:
+        """Send one AT command and wait for OK / ERROR / +CME ERROR (or timeout)."""
+        with self._cmd_lock:  # one command at a time
+            with self._lines_cv:  # reset the pending line list
+                self._lines.clear()  # forget lines received before this command
+            resp = ATResponse(command=command, t_start=time.time())  # result object
+            self.log("TX", command)  # log the command
+            self.ser.write((command + "\r").encode("ascii"))  # V.250: commands end with <CR>
+            self.stats["commands"] += 1  # count it
+            deadline = resp.t_start + timeout  # absolute timeout
+            while True:  # collect lines until a final result arrives
+                with self._lines_cv:  # access the pending list
+                    if not self._lines:  # nothing new
+                        remaining = deadline - time.time()  # time left
+                        if remaining <= 0:  # timed out
+                            break  # leave the loop
+                        self._lines_cv.wait(timeout=min(remaining, 0.2))  # sleep until a line arrives
+                        continue  # check again
+                    line = self._lines.pop(0)  # oldest pending line
+                if line == command:  # module echo (ATE1) - not part of the answer
+                    continue  # skip it
+                if line in FINAL_OK:  # success
+                    resp.ok, resp.final = True, line  # store final result
+                    break  # done
+                if line.startswith(FINAL_ERROR_PREFIXES):  # failure
+                    resp.ok, resp.final = False, line  # store final result
+                    break  # done
+                resp.lines.append(line)  # intermediate information line (e.g. +CEREG: 4,1,...)
+            resp.duration_s = time.time() - resp.t_start  # measure the command duration
+            if not resp.final:  # loop ended by timeout
+                resp.final = "TIMEOUT"  # mark it
+                if not quiet_error:  # expected timeouts (e.g. "AT" polling during boot) are not counted
+                    self.stats["timeouts"] += 1  # count it
+                self.log("INFO", f"Timeout after {timeout:.1f} s waiting for final result of {command}")  # log it
+            if not resp.ok and not quiet_error:  # unexpected error or timeout
+                self.stats["errors"] += 1  # count it
+                self.failed_commands.append((command, resp.final))  # remember it for the report
+            return resp  # hand back the result
+
+    def wait_for(self, pattern: str, timeout: float, since: float | None = None) -> re.Match | None:
+        """Wait until a received line matches the regex pattern (searching lines received after 'since')."""
+        regex = re.compile(pattern)  # compile once
+        since = time.time() if since is None else since  # default: only new lines
+        deadline = time.time() + timeout  # absolute timeout
+        index = 0  # position in the history list already checked
+        while True:  # poll the history
+            with self._history_lock:  # protect the list
+                snapshot = self.history[index:]  # lines not yet checked
+                index = len(self.history)  # next time start after them
+            for stamp, text in snapshot:  # check each new line
+                if stamp >= since:  # only lines received after the reference time
+                    match = regex.search(text)  # try the pattern
+                    if match:  # found it
+                        return match  # return the regex match (groups usable by the caller)
+            if time.time() >= deadline:  # out of time
+                return None  # not found
+            time.sleep(0.05)  # poll every 50 ms
+
+    def ping(self, timeout: float = 30.0) -> bool:
+        """Send 'AT' every second until OK or timeout (used after power on / wake up)."""
+        deadline = time.time() + timeout  # absolute timeout
+        while time.time() < deadline:  # keep trying
+            if self.send("AT", timeout=1.0, quiet_error=True).ok:  # module answered OK
+                return True  # module ready
+            time.sleep(0.5)  # short pause before the next attempt
+        return False  # module never answered
