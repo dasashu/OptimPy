@@ -58,7 +58,7 @@ Close the nRF Connect Power Profiler app first, because only one program can ope
 3. eDRX required? (asks the Cat-M and NB-IoT cycle and PTW)
 4. Number of cycles
 5. Use case 2.1 / 2.2 / 2.3, plus the sleep time (default 240 s) or the off time
-6. APN (empty by default) and the UDP server IP and port
+6. APN (empty by default), the **UDP server IP** (must be a real address), the **UDP port** (default 5000) and the **UDP payload text** (default `OptimPy cycle {cycle}`)
 
 The answers are saved to `logs/<run>/config.json`. To repeat the same test with no questions, run `python main.py --config logs/<run>/config.json`.
 
@@ -105,7 +105,7 @@ The AT log starts the moment the module port opens (Step 0), before the use case
 
 ## 7. Assumptions and points to check (please read)
 
-* **UDP server:** `udp_server_ip` defaults to the placeholder `0.0.0.0` with port 5000. Set your own collector or echo server.
+* **UDP server:** `udp_server_ip` defaults to the placeholder `0.0.0.0` with port 5000. Step 1 will not accept 0.0.0.0, and a run from a config file stops with exit code 3 until a real server is set. The simulator ignores this.
 * **DTR polarity:** a USB-UART pulls its TTL DTR pin **low** when DTR is asserted. OptimPy assumes this (`dtr_inverted_by_board: false`). If the D0 trace in the report shows the opposite of what you expect, set it to `true`.
 * **T3412 "1 month":** an exact month can't be encoded. OptimPy uses `"11000010"` = unit 320 h x 2 = **640 h, about 26.7 days**, the closest value (the next step is 960 h, 40 days). The Fibocom PSM guide lists unit 320 h as LE series only, so if the module answers ERROR, OptimPy retries with `"01011111"` = 310 h (about 12.9 days, the longest value with the 10 h unit) and logs it. The network may also grant a different value; the report shows the granted T3412 from +CEREG.
 * **T3324 "5 s":** the 2 s unit cannot make 5 s exactly. `"00000011"` = **6 s**.
@@ -168,6 +168,8 @@ After every power-on (use case 2.1), the settings the module does not keep are r
 
 ### 8.3 Building blocks shared by the use cases (`network.py`, `use_cases/base.py`)
 
+In the code, the registration, data call and UDP steps are one shared function, `attach_and_send()`, so the three use cases send data in exactly the same way. Section 8.4 spells them out for each use case.
+
 ```
 attach_and_send(cycle):
   phase "attach"    : repeat AT+CEREG? every 2 s until <stat> = 1 (home) or 5 (roaming)   [max 180 s]
@@ -184,46 +186,110 @@ DTR allow sleep   : DTR LOW
 ```
 Payload: `"OptimPy cycle {cycle}"` (UTF-8, sent as hex), configurable with `udp_payload_text`.
 
-### 8.4 Use cases
+### 8.4 Use cases (every AT command of a cycle)
+
+UDP settings used in every cycle (Step 1 questions or the config JSON):
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `udp_server_ip` | `0.0.0.0` (placeholder, must be changed) | IP of your UDP server. A real run refuses to start while it is 0.0.0.0 |
+| `udp_server_port` | `5000` | UDP port of your server |
+| `udp_payload_text` | `OptimPy cycle {cycle}` | datagram content, `{cycle}` becomes the cycle number. It is sent hex-encoded, so "OptimPy cycle 1" becomes `4F7074696D5079206379636C652031` (15 bytes) |
+| `udp_socket_id` | `1` | socket number used by MIPOPEN / MIPSEND / MIPPUSH / MIPCLOSE |
 
 **2.1 Power on, UDP, power off** (`uc_2_1_power_off.py`)
 ```
 DTR HIGH (kept HIGH for the whole run)
-PPK2 power OFF -> wait off_time_s                       (cold start for cycle 1 too)
+PPK2 power OFF -> wait off_time_s                      (cycle 1 also starts from a cold power-on)
 for cycle = 1..N:
-    begin_cycle ; phase "boot" ; PPK2 power ON
-    poll "AT" until OK (max 30 s)  -> boot_s
-    re-send the volatile settings
-    attach_and_send(cycle)
-    phase "off" ; PPK2 power OFF ; record 1 s of off state ; end_cycle
-    wait off_time_s (not after the last cycle)
+        ---- power on ----------------------------------------------------- phase "boot"
+        PPK2 toggle_DUT_power("ON")
+        AT                           repeated until OK (max 30 s)                         -> boot_s
+        AT+CEREG=4, AT+CMEE=2, AT+GTRRCREL=2, AT+GTLPMMODE=2,1 (+ AT+CSCLK=1 on LE270)    re-sent after power-on
+        ---- network registration ------------------------------------- phase "attach"
+        AT+CEREG?                    every 2 s until +CEREG: 4,<stat>,...  stat = 1 (home) or 5 (roaming)   [max 180 s]
+        ---- data call (PDP context 1, APN from AT+CGDCONT) ------------ phase "data_call"
+        AT+MIPCALL?                  "+MIPCALL: 1,<ip>" = already up -> skip the next line
+        AT+MIPCALL=1                 OK, then wait for URC "+MIPCALL: <local ip>"                          [max 60 s]
+        ---- UDP datagram to udp_server_ip:udp_server_port ------------- phase "udp_tx"
+        AT+MIPOPEN=1,,"<udp_server_ip>",<udp_server_port>,1      OK, then URC "+MIPOPEN: 1,1"  (last 1 = UDP)
+        AT+MIPSEND=1,"<payload as hex>"                          "+MIPSEND: 1,0,<free buffer>"  OK
+        AT+MIPPUSH=1,"<udp_server_ip>",<udp_server_port>         "+MIPPUSH: 1,0"  OK   <- 0 = datagram sent
+        AT+MIPCLOSE=1                                            OK, then URC "+MIPCLOSE: 1,0"
+        cycle result = OK only if +MIPPUSH status is 0
+        ---- power off ---------------------------------------------------- phase "off"
+        PPK2 toggle_DUT_power("OFF") ; record 1 s of the off state ; end of cycle measurement
+        wait off_time_s (not after the last cycle)
 ```
 
 **2.2 Power on, UDP, PSM** (`uc_2_2_psm.py`)
 ```
 for cycle = 1..N:
-    begin_cycle ; phase "wake" ; DTR wake (HIGH + 500 ms) ; "AT" OK  -> wake_s
-    attach_and_send(cycle)          (cycle 1 also includes the first attach after CFUN=1)
-    warn if +CEREG returned no PSM timers (the network refused PSM)
-    phase "sleep" ; DTR LOW
-        module: last packet -> GTRRCREL fast release -> RRC idle for T3324 (6 s) -> PSM (uA floor)
-    wait sleep_wait_s (240 s, below T3412 so the module never wakes by itself for TAU)
-    end_cycle
+        ---- wake up ------------------------------------------------------ phase "wake"
+        DTR HIGH, wait 500 ms
+        AT                           repeated until OK (max 10 s)                         -> wake_s
+        ---- network registration ------------------------------------- phase "attach"
+        AT+CEREG?                    every 2 s until +CEREG: 4,<stat>,...  stat = 1 (home) or 5 (roaming)   [max 180 s]
+        ---- data call (PDP context 1, APN from AT+CGDCONT) ------------ phase "data_call"
+        AT+MIPCALL?                  "+MIPCALL: 1,<ip>" = already up -> skip the next line
+        AT+MIPCALL=1                 OK, then wait for URC "+MIPCALL: <local ip>"                          [max 60 s]
+        ---- UDP datagram to udp_server_ip:udp_server_port ------------- phase "udp_tx"
+        AT+MIPOPEN=1,,"<udp_server_ip>",<udp_server_port>,1      OK, then URC "+MIPOPEN: 1,1"  (last 1 = UDP)
+        AT+MIPSEND=1,"<payload as hex>"                          "+MIPSEND: 1,0,<free buffer>"  OK
+        AT+MIPPUSH=1,"<udp_server_ip>",<udp_server_port>         "+MIPPUSH: 1,0"  OK   <- 0 = datagram sent
+        AT+MIPCLOSE=1                                            OK, then URC "+MIPCLOSE: 1,0"
+        cycle result = OK only if +MIPPUSH status is 0
+        if +CEREG shows no Active-Time / Periodic-TAU: note "network did not grant PSM"
+        ---- sleep -------------------------------------------------------- phase "sleep"
+        DTR LOW
+        module: last packet -> AT+GTRRCREL fast RRC release -> idle for T3324 (6 s) -> PSM (uA floor)
+        wait sleep_wait_s (240 s, below T3412, so the module does not wake by itself for TAU)
+        end of cycle measurement
 DTR HIGH at the end (module left awake)
 ```
+Cycle 1 also contains the first network attach that follows `AT+CFUN=1` in Step 1.
 
 **2.3 Power on, UDP, eDRX** (`uc_2_3_edrx.py`)
 ```
 for cycle = 1..N:
-    begin_cycle ; phase "wake" ; DTR wake ; "AT" OK
-    attach_and_send(cycle)
-    AT+CEDRXRDP -> granted eDRX cycle / PTW stored for the report
-    phase "sleep" ; DTR LOW
-        module: fast RRC release -> idle with eDRX: deep sleep, wakes every eDRX cycle
-        (81.92 s Cat-M / 122.88 s NB-IoT) and listens to paging during the PTW (2.56 s / 10.24 s)
-    wait sleep_wait_s (240 s)
-    end_cycle
-DTR HIGH at the end
+        ---- wake up ------------------------------------------------------ phase "wake"
+        DTR HIGH, wait 500 ms
+        AT                           repeated until OK (max 10 s)                         -> wake_s
+        ---- network registration ------------------------------------- phase "attach"
+        AT+CEREG?                    every 2 s until +CEREG: 4,<stat>,...  stat = 1 (home) or 5 (roaming)   [max 180 s]
+        ---- data call (PDP context 1, APN from AT+CGDCONT) ------------ phase "data_call"
+        AT+MIPCALL?                  "+MIPCALL: 1,<ip>" = already up -> skip the next line
+        AT+MIPCALL=1                 OK, then wait for URC "+MIPCALL: <local ip>"                          [max 60 s]
+        ---- UDP datagram to udp_server_ip:udp_server_port ------------- phase "udp_tx"
+        AT+MIPOPEN=1,,"<udp_server_ip>",<udp_server_port>,1      OK, then URC "+MIPOPEN: 1,1"  (last 1 = UDP)
+        AT+MIPSEND=1,"<payload as hex>"                          "+MIPSEND: 1,0,<free buffer>"  OK
+        AT+MIPPUSH=1,"<udp_server_ip>",<udp_server_port>         "+MIPPUSH: 1,0"  OK   <- 0 = datagram sent
+        AT+MIPCLOSE=1                                            OK, then URC "+MIPCLOSE: 1,0"
+        cycle result = OK only if +MIPPUSH status is 0
+        AT+CEDRXRDP                  "+CEDRXRDP: <AcT>,<requested>,<granted>,<PTW>"  -> granted eDRX in the report
+        ---- sleep -------------------------------------------------------- phase "sleep"
+        DTR LOW
+        module: AT+GTRRCREL fast RRC release -> eDRX idle: deep sleep, paging window every eDRX cycle
+                (Cat-M 81.92 s with 2.56 s PTW, NB-IoT 122.88 s with 10.24 s PTW)
+        wait sleep_wait_s (240 s)
+        end of cycle measurement
+DTR HIGH at the end (module left awake)
+```
+
+What the AT log looks like for the UDP part of one cycle (from a simulator run):
+```
+TX   AT+MIPCALL?
+RX   +MIPCALL: 0
+TX   AT+MIPCALL=1
+URC  +MIPCALL: 10.45.0.12
+TX   AT+MIPOPEN=1,,"203.0.113.10",5000,1
+URC  +MIPOPEN: 1,1
+TX   AT+MIPSEND=1,"4F7074696D5079206379636C652031"
+RX   +MIPSEND: 1,0,2030
+TX   AT+MIPPUSH=1,"203.0.113.10",5000
+RX   +MIPPUSH: 1,0
+TX   AT+MIPCLOSE=1
+URC  +MIPCLOSE: 1,0
 ```
 
 ### 8.5 Measurement (`ppk2_controller.py`)

@@ -92,4 +92,8 @@ def ask_step1(cfg: OptimPyConfig) -> None:
         cfg.off_time_s = ask("   Power-off time between cycles (s)", cfg.off_time_s, cast=float)  # off time
     cfg.apn = ask('APN for AT+CGDCONT=1,"IP","<apn>" (Enter = empty, network provided)', cfg.apn or "")  # APN
     cfg.udp_server_ip = ask("UDP server IP address", cfg.udp_server_ip)  # UDP server
+    while cfg.udp_server_ip in ("", "0.0.0.0") and not cfg.simulate:  # the placeholder cannot receive data
+        print("  Enter the real IP address of your UDP server (0.0.0.0 is only a placeholder).")  # help text
+        cfg.udp_server_ip = ask("UDP server IP address", "")  # ask again
     cfg.udp_server_port = ask("UDP server port", cfg.udp_server_port, cast=int)  # UDP port
+    cfg.udp_payload_text = ask("UDP payload text ({cycle} = cycle number)", cfg.udp_payload_text)  # datagram content

@@ -11,6 +11,14 @@ Sleep / wake mechanism (Fibocom Sleep and Wakeup guide + PSM application guide):
 Phases recorded per cycle: wake -> attach (service request / registration check) -> data_call ->
 udp_tx -> sleep (RRC release + T3324 idle + PSM).
 Cycle 1 also contains the initial network attach that follows AT+CFUN=1 in Step 1.
+
+UDP send in every cycle (network.py, called through base.attach_and_send):
+    AT+CEREG?                                   until stat 1 / 5 (registered)
+    AT+MIPCALL? / AT+MIPCALL=1                  data call, wait for "+MIPCALL: <ip>"
+    AT+MIPOPEN=1,,"<udp_server_ip>",<port>,1    UDP socket, wait for "+MIPOPEN: 1,1"
+    AT+MIPSEND=1,"<payload hex>"                payload into the socket buffer
+    AT+MIPPUSH=1,"<udp_server_ip>",<port>       datagram sent, "+MIPPUSH: 1,0" = success
+    AT+MIPCLOSE=1                               socket closed
 """
 
 from __future__ import annotations  # modern type hints

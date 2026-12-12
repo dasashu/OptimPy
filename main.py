@@ -56,6 +56,11 @@ def main() -> int:
     if args.simulate:  # command line forces simulation
         cfg.simulate = True  # remember it in the saved config / report
 
+    if args.config and cfg.udp_server_ip in ("", "0.0.0.0") and not cfg.simulate:  # placeholder in a config file
+        print("ERROR: udp_server_ip in the config file is the placeholder 0.0.0.0. "
+              "Set udp_server_ip / udp_server_port to your UDP server and run again.")  # explain before touching hardware
+        return 3  # exit code 3 = UDP server not configured
+
     # ------------------------------------------------------------ Step 0: ports and power
     if not args.config:  # interactive mode
         ask_step0(cfg)  # module port, PPK2 port, voltage
@@ -90,8 +95,10 @@ def main() -> int:
         os.makedirs(run_dir, exist_ok=True)  # create it
         at.move_log(os.path.join(run_dir, f"{run_name}_at_log.txt"))  # AT log renamed to <usecase>_<datetime>_at_log.txt
         cfg.save(os.path.join(run_dir, f"{run_name}_config.json"))  # keep the settings with the results
-        if cfg.udp_server_ip in ("", "0.0.0.0") and not cfg.simulate:  # placeholder still set
-            print("WARNING: UDP server IP is the placeholder 0.0.0.0 - set udp_server_ip to your server")  # warn
+        if cfg.udp_server_ip in ("", "0.0.0.0") and not cfg.simulate:  # placeholder still set: datagrams would go nowhere
+            print("ERROR: UDP server IP is the placeholder 0.0.0.0. Set udp_server_ip / udp_server_port "
+                  "(Step 1 question or the config JSON) to your UDP server and run again.")  # explain
+            return 3  # exit code 3 = UDP server not configured
         if cfg.module == "MQ771" and world is not None:  # simulator RRC release timing per module
             world.rrc_release_s = cfg.rrc_release_value * 0.5  # MQ771 unit 0.5 s
         elif world is not None:  # LE270

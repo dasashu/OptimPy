@@ -116,7 +116,8 @@ class ATClient:
     # ------------------------------------------------------------------ logging
     def log(self, direction: str, text: str) -> None:
         """Write one line to the AT log: '<date time.ms> <DIR> <text>'."""
-        stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime()) + f".{int(time.time() * 1000) % 1000:03d}"  # ms timestamp
+        now = time.time()  # one clock reading, so seconds and milliseconds always match
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now)) + f".{int(now * 1000) % 1000:03d}"  # ms timestamp
         line = f"{stamp} {direction:<4} {text}"  # fixed width direction column (TX / RX / URC / INFO)
         with self._log_lock:  # only one thread writes at a time
             if self._log_fh:  # log file is open
