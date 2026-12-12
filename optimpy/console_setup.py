@@ -90,6 +90,7 @@ def ask_step1(cfg: OptimPyConfig) -> None:
         cfg.sleep_wait_s = ask("   Sleep time before DTR wake-up (s)", cfg.sleep_wait_s, cast=float)  # 240 s default
     else:  # power-off use case
         cfg.off_time_s = ask("   Power-off time between cycles (s)", cfg.off_time_s, cast=float)  # off time
+    cfg.rrc_release_s = ask("RAI / fast RRC release after the last packet, seconds (same on every module)", cfg.rrc_release_s, cast=float)  # GTRRCREL in seconds
     cfg.apn = ask('APN for AT+CGDCONT=1,"IP","<apn>" (Enter = empty, network provided)', cfg.apn or "")  # APN
     cfg.udp_server_ip = ask("UDP server IP address", cfg.udp_server_ip)  # UDP server
     while cfg.udp_server_ip in ("", "0.0.0.0") and not cfg.simulate:  # the placeholder cannot receive data

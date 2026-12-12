@@ -3,14 +3,14 @@
 Every cycle measures a complete "cold" transaction, the way a device that is fully switched off
 between reports behaves:
     1. PPK2 DUT power ON (ppk2_api toggle_DUT_power("ON"))         phase "boot"
-    2. Wait for "AT" -> OK, re-send the volatile settings             phase "boot"
+    2. Wait for "AT" -> OK, re-send non-NV common settings            phase "boot"
     3. Wait for +CEREG stat 1/5 (network attach)                      phase "attach"
     4. AT+MIPCALL=1 (data call)                                       phase "data_call"
     5. AT+MIPOPEN / MIPSEND / MIPPUSH / MIPCLOSE (UDP datagram)       phase "udp_tx"
     6. PPK2 DUT power OFF (ppk2_api toggle_DUT_power("OFF"))           phase "off"
     7. Stay off for cfg.off_time_s, then the next cycle starts.
 The settings from Step 1 that are stored in module NV memory (CGDCONT, CPSMS, CEDRXS) survive the
-power off; the volatile ones are re-sent in step 2 (see module_config.volatile_commands).
+power off; the others are re-sent in step 2 with the same values (module_config.reapply_after_power_on).
 """
 
 from __future__ import annotations  # modern type hints
@@ -18,7 +18,7 @@ from __future__ import annotations  # modern type hints
 import time  # timing
 
 from .base import RunContext, CycleResult, attach_and_send, interruptible_wait  # shared helpers
-from ..module_config import reapply_volatile  # re-send non-NV settings after power on
+from ..module_config import reapply_after_power_on  # re-send the non-NV common settings after power on
 
 NAME = "2.1 Power On -> UDP -> Power Off"  # title shown in the report
 
@@ -43,13 +43,13 @@ def run(ctx: RunContext) -> list:
         t0 = time.time()  # boot start
         if at.ping(cfg.boot_timeout_s):  # wait for the AT interface
             result.timings["boot_s"] = round(time.time() - t0, 2)  # time to first OK
-            reapply_volatile(at, cfg)  # CEREG / CMEE / GTRRCREL / GTLPMMODE again
+            reapply_after_power_on(at, ctx.settings)  # same common settings as Step 1 (CEREG, CMEE, GTRRCREL, ...)
             attach_and_send(ctx, result, cycle)  # attach + data call + UDP
         else:  # module silent
             result.notes.append(f"No answer to AT within {cfg.boot_timeout_s:.0f} s after power on")  # failure reason
         ppk.set_phase("off")  # off phase (should be ~0 uA)
         ppk.power_off()  # PPK2 removes VBAT: module powered off
-        time.sleep(1.0)  # record 1 s of the off state in the cycle chart
+        time.sleep(cfg.off_record_s)  # record the off state in the cycle chart (common timing setting)
         result.measurement = ppk.end_cycle()  # stop recording
         results.append(result)  # store the result
         ctx.log(f"[2.1] Cycle {cycle}: {'OK' if result.ok else 'FAILED'} - "

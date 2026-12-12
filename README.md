@@ -18,7 +18,7 @@ Step 3  write the HTML summary + CSV + full AT log, and open the report in the b
 | **Configuration** | Asked once (module, PSM, eDRX timers, cycles, use case), then sent to the module once as one AT sequence |
 | **Measurement** | PPK2 source meter, 100 kS/s, reduced to 10 ms bins, exact charge (uAh) and energy (mJ) per cycle and per phase, DTR level on PPK2 D0 |
 | **Outputs** | Per run, in `OptimPy/logs/UC<usecase>_<datetime>/`: `<name>_at_log.txt` (all modem UART traffic with timestamps), `<name>_report.html`, CSV data, `<name>_config.json` to repeat the run |
-| **Defaults** | 115200 baud, 3.8 V, T3412 640 h (~1 month), T3324 6 s, eDRX Cat-M 81.92 s / PTW 2.56 s, NB-IoT 122.88 s / PTW 10.24 s, RRC release GTRRCREL=2, sleep 240 s |
+| **Defaults** | 115200 baud, 3.8 V, T3412 640 h (~1 month), T3324 6 s, eDRX Cat-M 81.92 s / PTW 2.56 s, NB-IoT 122.88 s / PTW 10.24 s, RAI / RRC release 2 s, sleep 240 s. **One set of settings for all use cases and both modules** (section 4a) |
 | **Runs without hardware** | `python main.py --simulate` (reports are marked SIMULATED) |
 
 ## 1. Hardware set-up
@@ -58,7 +58,7 @@ Close the nRF Connect Power Profiler app first, because only one program can ope
 3. eDRX required? (asks the Cat-M and NB-IoT cycle and PTW)
 4. Number of cycles
 5. Use case 2.1 / 2.2 / 2.3, plus the sleep time (default 240 s) or the off time
-6. APN (empty by default), the **UDP server IP** (must be a real address), the **UDP port** (default 5000) and the **UDP payload text** (default `OptimPy cycle {cycle}`)
+6. RAI / fast RRC release delay in seconds (default 2 s, same on both modules), APN (empty by default), the **UDP server IP** (must be a real address), the **UDP port** (default 5000) and the **UDP payload text** (default `OptimPy cycle {cycle}`)
 
 The answers are saved to `logs/<run>/config.json`. To repeat the same test with no questions, run `python main.py --config logs/<run>/config.json`.
 
@@ -69,7 +69,7 @@ AT+CFUN=0
 AT+CGDCONT=1,"IP",""
 AT+CEREG=4
 AT+CMEE=2
-AT+GTRRCREL=2                              // RRC fast release (RAI)
+AT+GTRRCREL=<n>                            // RAI / fast RRC release 2 s: n = 4 on MQ771, n = 2 on LE270
 AT+CPSMS=1,,,"11000010","00000011"         // only if PSM = yes: T3412 640 h (~1 month), T3324 6 s (otherwise AT+CPSMS=0)
                                            // if the module answers ERROR: retried with "01011111" (310 h)
 AT+CEDRXS=1,4,"0101","0001"                // only if eDRX = yes, Cat-M  (otherwise AT+CEDRXS=0)
@@ -77,13 +77,42 @@ AT+CEDRXS=1,5,"0111","0011"                // only if eDRX = yes, NB-IoT
 AT+GTLPMMODE=2,1                           // DTR low = sleep allowed, DTR high = awake
 AT+CFUN=1
 ```
-OptimPy then reads back `AT+CGMR`, `AT+CPSMS?`, `AT+CEDRXS?`, `AT+GTLPMMODE?` and `AT+GTRRCREL?` for the report.
+OptimPy then reads back every setting (`AT+CGDCONT?`, `AT+CEREG?`, `AT+CMEE?`, `AT+GTRRCREL?`, `AT+CPSMS?`, `AT+CEDRXS?`, `AT+GTLPMMODE?`) and `AT+CGMR` for the report.
+
+## 4a. Common settings: the same for every use case and both modules
+
+All settings live in one place, `optimpy/settings.py` (`OptimPyConfig`). Every module AT setting is built once in `optimpy/module_config.py` (`common_settings(cfg)`). Use cases 2.1, 2.2 and 2.3 never define or change a setting. They only read the shared configuration, so a value such as the RAI / fast RRC release delay is identical in every use case. To change a setting, change it in the config (Step 1 answer or the JSON file) and it applies everywhere.
+
+**Values are set in real units, the same on both modules.** OptimPy converts them to the encoding each module needs:
+
+| Setting (config field) | Default | MQ771 sends | LE270 sends | Same real value |
+|---|---|---|---|---|
+| RAI / fast RRC release (`rrc_release_s`) | 2 s | `AT+GTRRCREL=4` (0.5 s steps) | `AT+GTRRCREL=2` (1 s steps) | 2 s on both |
+| PSM T3412 / T3324 (`psm_t3412_bits`, `psm_t3324_bits`) | 640 h / 6 s | `AT+CPSMS=1,,,"11000010","00000011"` | same | 3GPP encoding, same meaning on both |
+| eDRX cycle / PTW | Cat-M 81.92 s / 2.56 s, NB-IoT 122.88 s / 10.24 s | `AT+CEDRXS=1,4,"0101","0001"`, `AT+CEDRXS=1,5,"0111","0011"` | same | 3GPP encoding |
+| DTR sleep control (`lpm_dtr_mode`) | DTR low = sleep | `AT+GTLPMMODE=2,1` | same | same |
+| CEREG / CMEE / APN | 4 / 2 / empty | same | same | same |
+| Timeouts and waits (`wake_settle_s`, `wake_timeout_s`, `cereg_poll_s`, `attach_timeout_s`, `data_call_timeout_s`, `socket_timeout_s`, `sleep_wait_s`, `off_time_s`, `off_record_s`) | 0.5 s, 10 s, 2 s, 180 s, 60 s, 15 s, 240 s, 10 s, 1 s | used as is | used as is | same |
+| UDP server, port, payload | your server, 5000, `OptimPy cycle {cycle}` | same | same | same |
+
+**Where a module can't take a value, OptimPy says so.** It prints a `NOTE` on the console, writes it to the AT log, and lists it in the report's "Common module settings" table. This covers:
+* **RAI delay:** a delay that one module can't represent (for example 2.5 s on LE270, or more than 10 s on MQ771) is rounded to the nearest step.
+* **T3412:** if MQ771 refuses the 320 h unit, OptimPy falls back to `"01011111"` (310 h). The Fibocom guide lists that unit for LE series only.
+* **eDRX PTW:** if a module refuses the 4-parameter `AT+CEDRXS`, OptimPy sends the 3-parameter form.
+
+**Differences that come from the modules themselves, not from OptimPy:**
+* Whether a setting survives power off differs: LE270 loses `GTRRCREL` and `GTLPMMODE`. OptimPy re-sends the same values after power-on, so behaviour stays the same.
+* `AT+CSCLK=1` is sent only to LE270, because MQ771 does not support it. The LE manual says it has no practical effect, so behaviour stays the same.
+
+**What legitimately differs by use case.** These are part of the use case definition, not settings:
+* 2.1 keeps DTR high and powers the module off between cycles (`off_time_s`).
+* 2.2 lets the module sleep in PSM and 2.3 in eDRX for `sleep_wait_s`. PSM and eDRX are switched on by the Step 1 answers, which also apply to every use case. If you run 2.2 with PSM off, or 2.3 with eDRX off, OptimPy warns you.
 
 ## 5. Use cases (one file each in `optimpy/use_cases/`)
 
 | File | Cycle |
 |---|---|
-| `uc_2_1_power_off.py` | PPK2 power ON, boot, re-send the volatile settings, attach, `AT+MIPCALL=1`, UDP send, **PPK2 power OFF**, off time |
+| `uc_2_1_power_off.py` | PPK2 power ON, boot, re-send the non-persistent common settings (same values), attach, `AT+MIPCALL=1`, UDP send, **PPK2 power OFF**, off time |
 | `uc_2_2_psm.py` | DTR HIGH + 500 ms, `AT`, registration check, data call, UDP send, **DTR LOW**: RRC release, T3324, PSM. Waits 4 min, then repeats |
 | `uc_2_3_edrx.py` | same as 2.2, but the module sleeps in **eDRX**. `AT+CEDRXRDP` is read to show the eDRX values the network granted |
 
@@ -111,9 +140,9 @@ The AT log starts the moment the module port opens (Step 0), before the use case
 * **T3324 "5 s":** the 2 s unit cannot make 5 s exactly. `"00000011"` = **6 s**.
 * **Cat-M PTW:** set to `0001` = 2.56 s (3GPP 24.008: Cat-M PTW = (n+1) x 1.28 s). NB-IoT `0011` = 10.24 s.
 * **4-parameter CEDRXS:** the MQ771 manual and 3GPP define `AT+CEDRXS` with 3 parameters. OptimPy sends the 4-parameter form you asked for. If the module answers ERROR, it retries without the PTW and logs the retry.
-* **GTRRCREL unit:** on MQ771, 2 = 1 s (0.5 s unit). On LE270, 2 = 2 s.
+* **GTRRCREL:** you set the delay in seconds (`rrc_release_s`, default 2 s). Your original sequence said `AT+GTRRCREL=2`, which is 1 s on MQ771 but 2 s on LE270. To keep both modules identical, 2 s is sent as `AT+GTRRCREL=4` on MQ771 and `AT+GTRRCREL=2` on LE270.
 * **GTLPMMODE** is sent whether or not PSM/eDRX is on, because DTR is held high during 2.1 so it does no harm there. On LE270, `AT+CSCLK=1` is also sent and an ERROR is accepted.
-* **Use case 2.1:** the volatile settings (CEREG, CMEE, GTRRCREL, GTLPMMODE) are re-sent after every power-on. The module is powered off without a detach, as specified.
+* **Use case 2.1:** the common settings that the module does not keep over power off (CEREG, CMEE, GTRRCREL, plus GTLPMMODE and CSCLK on LE270) are re-sent after every power-on, with exactly the values accepted in Step 1. The module is powered off without a detach, as specified.
 * **Cycle 1 of 2.2 / 2.3** includes the first network attach, so the headline averages use cycles 2..N.
 * The battery-life numbers are **estimates** built from the measured transaction charge and sleep floor. Long intervals are capped at "> 10 years".
 * Phase boundaries are set by the PC. They can be 10 to 50 ms late compared with the PPK2 samples because of USB latency. The charge totals are exact.
@@ -153,7 +182,7 @@ END  (exit code 0 = every cycle sent its UDP datagram, 1 = at least one failure)
 | 2 | `AT+CGDCONT=1,"IP","<apn>"` | PDP context 1, IPv4, empty APN = network provided | always |
 | 3 | `AT+CEREG=4` | registration URC with the granted Active-Time and Periodic-TAU | always |
 | 4 | `AT+CMEE=2` | verbose `+CME ERROR` text | always |
-| 5 | `AT+GTRRCREL=2` | local fast RRC release after the last packet (MQ771 1 s, LE270 2 s) | always |
+| 5 | `AT+GTRRCREL=<n>` | RAI / fast RRC release 2 s after the last packet (MQ771 n=4, LE270 n=2) | always |
 | 6 | `AT+CPSMS=1,,,"11000010","00000011"` | PSM: T3412 640 h, T3324 6 s. On ERROR, retried with `"01011111"` (310 h) | PSM = yes |
 | 6' | `AT+CPSMS=0` | clear an old PSM setting (stored in NV) | PSM = no |
 | 7 | `AT+CEDRXS=1,4,"0101","0001"` | eDRX Cat-M 81.92 s, PTW 2.56 s. On ERROR, retried without the PTW | eDRX = yes |
@@ -162,9 +191,9 @@ END  (exit code 0 = every cycle sent its UDP datagram, 1 = at least one failure)
 | 9 | `AT+GTLPMMODE=2,1` | DTR controls sleep: LOW = sleep allowed, HIGH = awake | always |
 | 9b | `AT+CSCLK=1` | sleep enable from the Fibocom sleep guide (ERROR tolerated) | LE270 only |
 | 10 | `AT+CFUN=1` | radio on: network attach starts | always |
-| 11 | `AT+CGMR`, `AT+CPSMS?`, `AT+CEDRXS?`, `AT+GTLPMMODE?`, `AT+GTRRCREL?` | read back for the report | always |
+| 11 | `AT+CGDCONT?`, `AT+CEREG?`, `AT+CMEE?`, `AT+GTRRCREL?`, `AT+CPSMS?`, `AT+CEDRXS?`, `AT+GTLPMMODE?`, `AT+CGMR` | read back for the report | always |
 
-After every power-on (use case 2.1), the settings the module does not keep are re-sent: `AT+CEREG=4`, `AT+CMEE=2`, `AT+GTRRCREL=2`, `AT+GTLPMMODE=2,1` (+ `AT+CSCLK=1` on LE270).
+Rows 2 to 9b all come from one function, `module_config.common_settings(cfg)`. After every power-on (use case 2.1) the rows the module does not keep are re-sent with the same accepted command: `AT+CEREG=4`, `AT+CMEE=2`, `AT+GTRRCREL=<n>`, plus `AT+GTLPMMODE=2,1` and `AT+CSCLK=1` on LE270.
 
 ### 8.3 Building blocks shared by the use cases (`network.py`, `use_cases/base.py`)
 
@@ -205,7 +234,7 @@ for cycle = 1..N:
         ---- power on ----------------------------------------------------- phase "boot"
         PPK2 toggle_DUT_power("ON")
         AT                           repeated until OK (max 30 s)                         -> boot_s
-        AT+CEREG=4, AT+CMEE=2, AT+GTRRCREL=2, AT+GTLPMMODE=2,1 (+ AT+CSCLK=1 on LE270)    re-sent after power-on
+        AT+CEREG=4, AT+CMEE=2, AT+GTRRCREL=<n> (+ GTLPMMODE, CSCLK on LE270)  same common settings, re-sent
         ---- network registration ------------------------------------- phase "attach"
         AT+CEREG?                    every 2 s until +CEREG: 4,<stat>,...  stat = 1 (home) or 5 (roaming)   [max 180 s]
         ---- data call (PDP context 1, APN from AT+CGDCONT) ------------ phase "data_call"
@@ -334,7 +363,7 @@ OptimPy/
     at_client.py               UART AT driver + AT log
     ppk2_controller.py         PPK2 power, streaming, cycle/phase statistics
     dtr_control.py             DTR wake / allow-sleep
-    module_config.py           one-time AT configuration + volatile re-send
+    module_config.py           common_settings(): the ONE list of module settings + configuration / re-send
     network.py                 CEREG, MIPCALL, UDP helpers
     report.py                  HTML report + CSV
     simulator.py               fake module + fake PPK2 for --simulate

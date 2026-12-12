@@ -10,7 +10,7 @@
   "apn": "",
   "cereg_mode": 4,
   "cmee_mode": 2,
-  "rrc_release_value": 2,
+  "rrc_release_s": 2.0,
   "psm_t3412_bits": "11000010",
   "psm_t3412_fallback_bits": "01011111",
   "psm_t3324_bits": "00000011",

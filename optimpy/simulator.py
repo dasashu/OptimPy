@@ -32,7 +32,7 @@ class SimWorld:
         self.t3324_s = 6.0  # active time for the simulation
         self.edrx_cycle_s = 81.92  # eDRX cycle (Cat-M default from the configuration)
         self.ptw_s = 2.56  # paging time window
-        self.rrc_release_s = 1.0  # GTRRCREL=2 on MQ771 -> 1 s
+        self.rrc_release_s = 2.0  # real RRC release delay (set from cfg.rrc_release_s by main.py)
 
     def set_power(self, on: bool) -> None:
         """Called by the fake PPK2 when VOUT is switched."""

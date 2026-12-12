@@ -305,8 +305,15 @@ details summary{{cursor:pointer;font-weight:600;margin:8px 0}} code{{font-size:1
     rows = [("Module", cfg.module), ("Use case", cfg.use_case), ("Cycles requested", cfg.cycles), ("PSM", "yes" if cfg.psm_enabled else "no"),
             ("eDRX", "yes" if cfg.edrx_enabled else "no"), ("APN", cfg.apn or "(network provided)"), ("UDP server", f"{cfg.udp_server_ip}:{cfg.udp_server_port}"),
             ("Sleep wait (2.2 / 2.3)", f"{cfg.sleep_wait_s:.0f} s"), ("Off time (2.1)", f"{cfg.off_time_s:.0f} s"),
-            ("DTR control", f"{cfg.dtr_backend}, board inversion {cfg.dtr_inverted_by_board}")] + list(cfg.describe_timers().items())  # rows
+            ("DTR control", f"{cfg.dtr_backend}, board inversion {cfg.dtr_inverted_by_board}"),
+            ("RAI / fast RRC release", f"{cfg.rrc_release_s:g} s (same real delay on MQ771 and LE270)")] + list(cfg.describe_timers().items())  # rows
     out.append("".join(f"<tr><th>{_esc(k)}</th><td>{_esc(v)}</td></tr>" for k, v in rows) + "</table>")  # table
+    settings = config_summary.get("settings", [])  # common settings shared by every use case
+    if settings:  # table of the common settings
+        out.append("<h2>Common module settings (identical for use cases 2.1, 2.2 and 2.3)</h2><table><tr><th>Setting</th><th>Command accepted</th>"
+                   "<th>Kept over power off</th><th>Read back</th><th>Notes</th></tr>" + "".join(
+            f"<tr><td>{_esc(st.name)}</td><td><code>{_esc(st.applied or 'NOT ACCEPTED')}</code></td><td>{'yes (NV)' if st.persistent else 'no, re-sent after power-on'}</td>"
+            f"<td><code>{_esc(st.readback)}</code></td><td>{'<br>'.join(_esc(n) for n in st.notes)}</td></tr>" for st in settings) + "</table>")  # rows
     out.append("<h2>Step 1 AT configuration (sent once)</h2><table><tr><th>Command</th><th>Module answer</th></tr>" + "".join(
         f"<tr><td><code>{_esc(c)}</code></td><td><code>{_esc(a)}</code></td></tr>" for c, a in config_summary.get("commands", [])) + "</table>")  # sequence
     st = at_client.stats  # AT statistics

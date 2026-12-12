@@ -45,7 +45,7 @@ def run(ctx: RunContext) -> list:
         ppk.set_phase("wake")  # wake-up phase
         t0 = time.time()  # wake start
         dtr.wake()  # DTR HIGH + 500 ms: UART leaves idle, module wakes from PSM
-        if not at.ping(10):  # module must answer within 10 s
+        if not at.ping(cfg.wake_timeout_s):  # module must answer within the common wake timeout
             result.notes.append("Module did not answer AT after DTR wake")  # failure reason
         else:  # module awake
             result.timings["wake_s"] = round(time.time() - t0, 2)  # wake latency incl. 500 ms settle

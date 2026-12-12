@@ -18,6 +18,7 @@ class RunContext:
     ppk: object  # PPK2Controller (power + current measurement)
     dtr: object  # DtrController (module DTR pin)
     stop: threading.Event  # set by Ctrl+C: use cases leave as soon as possible
+    settings: list = field(default_factory=list)  # common AT settings (module_config.common_settings), shared by all use cases
     log: callable = print  # console logger
 
 
@@ -43,7 +44,7 @@ def attach_and_send(ctx: RunContext, result: CycleResult, cycle: int) -> None:
     cfg, at, ppk = ctx.cfg, ctx.at, ctx.ppk  # short names
     ppk.set_phase("attach")  # current from now on is counted as network attach / service request
     t0 = time.time()  # start of the attach phase
-    reg = network.wait_registered(at, cfg.attach_timeout_s)  # poll AT+CEREG? until stat 1 or 5
+    reg = network.wait_registered(at, cfg.attach_timeout_s, cfg.cereg_poll_s)  # poll AT+CEREG? until stat 1 or 5
     result.timings["attach_s"] = round(time.time() - t0, 2)  # host-side attach time
     if reg is None:  # not registered
         result.notes.append(f"Not registered after {cfg.attach_timeout_s:.0f} s")  # failure reason
@@ -51,7 +52,7 @@ def attach_and_send(ctx: RunContext, result: CycleResult, cycle: int) -> None:
     result.network.update({k: v for k, v in reg.items() if k != "stat"})  # keep TAC, cell, RAT, granted timers
     ppk.set_phase("data_call")  # PDP / internal data call activation
     t0 = time.time()  # start time
-    ip = network.ensure_data_call(at)  # AT+MIPCALL? / AT+MIPCALL=1
+    ip = network.ensure_data_call(at, cfg.data_call_timeout_s)  # AT+MIPCALL? / AT+MIPCALL=1
     result.timings["data_call_s"] = round(time.time() - t0, 2)  # duration
     if not ip:  # no IP address
         result.notes.append("AT+MIPCALL failed (no IP address)")  # failure reason
@@ -59,7 +60,7 @@ def attach_and_send(ctx: RunContext, result: CycleResult, cycle: int) -> None:
     result.network["ip"] = ip  # local IP for the report
     ppk.set_phase("udp_tx")  # UDP transmission
     ppk.mark("UDP send")  # chart marker
-    udp = network.udp_send(at, cfg.udp_socket_id, cfg.udp_server_ip, cfg.udp_server_port, payload_for(cfg, cycle))  # send one datagram
+    udp = network.udp_send(at, cfg.udp_socket_id, cfg.udp_server_ip, cfg.udp_server_port, payload_for(cfg, cycle), cfg.socket_timeout_s)  # send one datagram
     result.timings["udp_s"] = udp.get("duration_s", 0)  # duration
     result.ok = udp["ok"]  # cycle success = datagram accepted by the module stack
     if not udp["ok"]:  # failure

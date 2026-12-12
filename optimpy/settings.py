@@ -57,6 +57,25 @@ EDRX_CYCLE_S = {
 PTW_STEP_S = {4: 1.28, 5: 2.56}  # key = AcT-type used in AT+CEDRXS (4 = Cat-M / WB-S1, 5 = NB-IoT / NB-S1)
 
 
+# AT+GTRRCREL=<value> unit per module (AT manuals: MQ771 V1.6 section 5.17, LE series V1.8 section 9.12)
+RRC_RELEASE_UNIT_S = {"MQ771": 0.5, "LE270": 1.0}  # seconds per step
+RRC_RELEASE_MAX_STEPS = 20  # valid <value> range is 0..20 on both modules (0 = feature off)
+
+
+def encode_rrc_release(module: str, seconds: float) -> tuple:
+    """Convert a delay in seconds into the module specific AT+GTRRCREL value.
+
+    Returns (value, real_seconds, note). The same seconds give the same real delay on every module;
+    if the module cannot represent it exactly, the nearest step is used and `note` says so.
+    """
+    unit = RRC_RELEASE_UNIT_S.get(module, 1.0)  # seconds per step for this module
+    value = int(round(seconds / unit))  # nearest number of steps
+    value = max(0, min(RRC_RELEASE_MAX_STEPS, value))  # keep inside 0..20
+    real = value * unit  # delay the module will really use
+    note = "" if abs(real - seconds) < 1e-9 else f"{seconds:g} s not possible on {module} (step {unit:g} s, max {RRC_RELEASE_MAX_STEPS * unit:g} s), using {real:g} s"  # explanation
+    return value, real, note  # encoded value, real delay, warning text
+
+
 def decode_gprs_timer(bits: str, units: dict) -> float | None:
     """Convert an 8-bit timer string such as "01011111" into seconds (None = deactivated)."""
     value = int(bits, 2)  # turn the binary string into an integer (e.g. "00000011" -> 3)
@@ -83,7 +102,11 @@ def human_time(seconds: float | None) -> str:
 
 @dataclass
 class OptimPyConfig:
-    """All settings gathered in Step 0 and Step 1 (see README section "Configuration")."""
+    """All settings gathered in Step 0 and Step 1 - ONE object shared by every use case.
+
+    Module AT settings, RAI, PSM / eDRX timers, UDP server, payload and timeouts are defined here once
+    and used identically by use cases 2.1, 2.2 and 2.3 (README section 8.2 "Common settings").
+    """
 
     # ---------------- Step 0: ports and PPK2 power supply ----------------
     module_port: str = "COM3"  # COM port of the module MAIN_UART on the ADP board (115200 8N1)
@@ -101,7 +124,8 @@ class OptimPyConfig:
     apn: str = ""  # APN written with AT+CGDCONT=1,"IP","<apn>" ("" = network provided APN)
     cereg_mode: int = 4  # AT+CEREG=4 -> URC with Active-Time and Periodic-TAU (PSM information)
     cmee_mode: int = 2  # AT+CMEE=2 -> verbose "+CME ERROR: <text>" error messages
-    rrc_release_value: int = 2  # AT+GTRRCREL=2 -> local RRC fast release (MQ771: 2 x 0.5 s = 1 s, LE270: 2 x 1 s = 2 s)
+    rrc_release_s: float = 2.0  # RAI / local RRC fast release delay in SECONDS, the same real time on every module
+                                # (encoded per module by encode_rrc_release: MQ771 AT+GTRRCREL=4, LE270 AT+GTRRCREL=2)
 
     # PSM timers (question 2). Defaults are exactly the strings requested by the user.
     psm_t3412_bits: str = "11000010"  # Requested_Periodic-TAU (T3412): unit 110 (320 h) x 2 = 640 h (~26.7 days, closest to 1 month)
@@ -123,6 +147,11 @@ class OptimPyConfig:
     boot_timeout_s: float = 30.0  # max time to wait for the module to answer "AT" after power on
     attach_timeout_s: float = 180.0  # max time to wait for +CEREG stat 1 (home) or 5 (roaming)
     wake_settle_s: float = 0.5  # delay after DTR goes high before the first AT command (Fibocom sleep guide 3.1.1)
+    wake_timeout_s: float = 10.0  # max time for "AT" -> OK after a DTR wake-up (2.2 / 2.3)
+    cereg_poll_s: float = 2.0  # interval between two AT+CEREG? polls while waiting for registration
+    data_call_timeout_s: float = 60.0  # max time to wait for "+MIPCALL: <ip>" after AT+MIPCALL=1
+    socket_timeout_s: float = 15.0  # max time to wait for "+MIPOPEN: <id>,1" after AT+MIPOPEN
+    off_record_s: float = 1.0  # use case 2.1: seconds of the powered-off state recorded at the end of each cycle
 
     # ---------------- UDP traffic ----------------
     udp_server_ip: str = "0.0.0.0"  # PLACEHOLDER: public IP of your UDP echo / collector server

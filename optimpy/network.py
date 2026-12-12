@@ -42,8 +42,8 @@ def parse_cereg(line: str) -> dict:
     return info  # parsed fields
 
 
-def wait_registered(at, timeout_s: float) -> dict | None:
-    """Poll AT+CEREG? every 2 s until stat is 1 or 5. Return the parsed info or None on timeout."""
+def wait_registered(at, timeout_s: float, poll_s: float = 2.0) -> dict | None:
+    """Poll AT+CEREG? every poll_s seconds until stat is 1 or 5. Return the parsed info or None on timeout."""
     deadline = time.time() + timeout_s  # absolute timeout
     while time.time() < deadline:  # keep polling
         resp = at.send("AT+CEREG?", timeout=3)  # read registration status
@@ -52,7 +52,7 @@ def wait_registered(at, timeout_s: float) -> dict | None:
             info = parse_cereg(line)  # decode it
             if info.get("stat") in (1, 5):  # 1 = registered home, 5 = registered roaming
                 return info  # done
-        time.sleep(2)  # wait before the next poll
+        time.sleep(poll_s)  # wait before the next poll
     return None  # never registered
 
 

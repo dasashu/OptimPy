@@ -24,7 +24,7 @@ import webbrowser  # open the report at the end
 from optimpy import __version__  # application version
 
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))  # OptimPy project folder (logs are saved here, wherever VS Code starts)
-from optimpy.settings import OptimPyConfig  # configuration object
+from optimpy.settings import OptimPyConfig, encode_rrc_release  # configuration object + GTRRCREL encoding
 from optimpy.console_setup import ask_step0, ask_step1  # interactive questions
 from optimpy.at_client import ATClient  # AT driver with logging
 from optimpy.ppk2_controller import PPK2Controller  # PPK2 power + measurement
@@ -99,10 +99,8 @@ def main() -> int:
             print("ERROR: UDP server IP is the placeholder 0.0.0.0. Set udp_server_ip / udp_server_port "
                   "(Step 1 question or the config JSON) to your UDP server and run again.")  # explain
             return 3  # exit code 3 = UDP server not configured
-        if cfg.module == "MQ771" and world is not None:  # simulator RRC release timing per module
-            world.rrc_release_s = cfg.rrc_release_value * 0.5  # MQ771 unit 0.5 s
-        elif world is not None:  # LE270
-            world.rrc_release_s = cfg.rrc_release_value * 1.0  # LE270 unit 1 s
+        if world is not None:  # simulator: same real RRC release delay as the module would use
+            world.rrc_release_s = encode_rrc_release(cfg.module, cfg.rrc_release_s)[1]  # real seconds after encoding
         print("\nWaiting for the module to answer AT ...")  # progress
         if not at.ping(cfg.boot_timeout_s):  # module silent
             print("ERROR: module does not answer on", cfg.module_port)  # error
@@ -113,7 +111,7 @@ def main() -> int:
 
         # -------------------------------------------------------- Step 2: use case in a worker thread
         uc = REGISTRY[cfg.use_case]  # selected use case file
-        ctx = RunContext(cfg=cfg, at=at, ppk=ppk, dtr=dtr, stop=stop)  # shared context
+        ctx = RunContext(cfg=cfg, at=at, ppk=ppk, dtr=dtr, stop=stop, settings=config_summary["settings"])  # shared context incl. the common settings
         holder = {}  # receives the results from the thread
 
         def worker():  # thread body
