@@ -104,7 +104,8 @@ class OptimPyConfig:
     rrc_release_value: int = 2  # AT+GTRRCREL=2 -> local RRC fast release (MQ771: 2 x 0.5 s = 1 s, LE270: 2 x 1 s = 2 s)
 
     # PSM timers (question 2). Defaults are exactly the strings requested by the user.
-    psm_t3412_bits: str = "01011111"  # Requested_Periodic-TAU (T3412): unit 010 (10 h) x 31 = 310 h (~12.9 days)
+    psm_t3412_bits: str = "11000010"  # Requested_Periodic-TAU (T3412): unit 110 (320 h) x 2 = 640 h (~26.7 days, closest to 1 month)
+    psm_t3412_fallback_bits: str = "01011111"  # used if the module rejects unit 110: unit 010 (10 h) x 31 = 310 h (~12.9 days)
     psm_t3324_bits: str = "00000011"  # Requested_Active-Time (T3324): unit 000 (2 s) x 3 = 6 s (closest to 5 s)
 
     # eDRX timers (question 3). Defaults are exactly the values requested by the user.

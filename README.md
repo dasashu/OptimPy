@@ -9,6 +9,18 @@ Step 2  run the selected use case N times in a worker thread, measuring each cyc
 Step 3  write the HTML summary + CSV + full AT log, and open the report in the browser
 ```
 
+## Summary
+
+| | |
+|---|---|
+| **What it does** | Powers a Fibocom MQ771 / LE270 from a Nordic PPK2, runs a chosen IoT traffic pattern N times, measures every microamp, and produces a customer-ready HTML report |
+| **Use cases** | 2.1 Power on, UDP, power off · 2.2 Power on, UDP, PSM (4 min), DTR wake · 2.3 Power on, UDP, eDRX (4 min), DTR wake |
+| **Configuration** | Asked once (module, PSM, eDRX timers, cycles, use case), then sent to the module once as one AT sequence |
+| **Measurement** | PPK2 source meter, 100 kS/s, reduced to 10 ms bins, exact charge (uAh) and energy (mJ) per cycle and per phase, DTR level on PPK2 D0 |
+| **Outputs** | `report.html`, `at_log.txt` (all AT traffic with timestamps), CSV data, `config.json` to repeat the run |
+| **Defaults** | 115200 baud, 3.8 V, T3412 640 h (~1 month), T3324 6 s, eDRX Cat-M 81.92 s / PTW 2.56 s, NB-IoT 122.88 s / PTW 10.24 s, RRC release GTRRCREL=2, sleep 240 s |
+| **Runs without hardware** | `python main.py --simulate` (reports are marked SIMULATED) |
+
 ## 1. Hardware set-up
 
 | Connection | Purpose |
@@ -58,7 +70,8 @@ AT+CGDCONT=1,"IP",""
 AT+CEREG=4
 AT+CMEE=2
 AT+GTRRCREL=2                              // RRC fast release (RAI)
-AT+CPSMS=1,,,"01011111","00000011"         // only if PSM = yes   (otherwise AT+CPSMS=0)
+AT+CPSMS=1,,,"11000010","00000011"         // only if PSM = yes: T3412 640 h (~1 month), T3324 6 s (otherwise AT+CPSMS=0)
+                                           // if the module answers ERROR: retried with "01011111" (310 h)
 AT+CEDRXS=1,4,"0101","0001"                // only if eDRX = yes, Cat-M  (otherwise AT+CEDRXS=0)
 AT+CEDRXS=1,5,"0111","0011"                // only if eDRX = yes, NB-IoT
 AT+GTLPMMODE=2,1                           // DTR low = sleep allowed, DTR high = awake
@@ -90,7 +103,7 @@ DTR wake and sleep follow the Fibocom Sleep and Wakeup guide: GTLPMMODE=2,1, and
 
 * **UDP server:** `udp_server_ip` defaults to the placeholder `0.0.0.0` with port 5000. Set your own collector or echo server.
 * **DTR polarity:** a USB-UART pulls its TTL DTR pin **low** when DTR is asserted. OptimPy assumes this (`dtr_inverted_by_board: false`). If the D0 trace in the report shows the opposite of what you expect, set it to `true`.
-* **T3412 "1 month":** `"01011111"` is unit 10 h x 31 = **310 h, about 12.9 days**, not one month. Unit 10 h can go no higher. For about one month use unit `110` (320 h), for example `"11000010"` = 640 h, about 26.7 days. The 3GPP spec allows unit 110, but the Fibocom guide lists it as LE series only. The default is left as you specified.
+* **T3412 "1 month":** an exact month can't be encoded. OptimPy uses `"11000010"` = unit 320 h x 2 = **640 h, about 26.7 days**, the closest value (the next step is 960 h, 40 days). The Fibocom PSM guide lists unit 320 h as LE series only, so if the module answers ERROR, OptimPy retries with `"01011111"` = 310 h (about 12.9 days, the longest value with the 10 h unit) and logs it. The network may also grant a different value; the report shows the granted T3412 from +CEREG.
 * **T3324 "5 s":** the 2 s unit cannot make 5 s exactly. `"00000011"` = **6 s**.
 * **Cat-M PTW:** set to `0001` = 2.56 s (3GPP 24.008: Cat-M PTW = (n+1) x 1.28 s). NB-IoT `0011` = 10.24 s.
 * **4-parameter CEDRXS:** the MQ771 manual and 3GPP define `AT+CEDRXS` with 3 parameters. OptimPy sends the 4-parameter form you asked for. If the module answers ERROR, it retries without the PTW and logs the retry.
@@ -100,3 +113,162 @@ DTR wake and sleep follow the Fibocom Sleep and Wakeup guide: GTLPMMODE=2,1, and
 * **Cycle 1 of 2.2 / 2.3** includes the first network attach, so the headline averages use cycles 2..N.
 * The battery-life numbers are **estimates** built from the measured transaction charge and sleep floor. Long intervals are capped at "> 10 years".
 * Phase boundaries are set by the PC. They can be 10 to 50 ms late compared with the PPK2 samples because of USB latency. The charge totals are exact.
+
+## 8. Full algorithm
+
+### 8.1 Program flow (`main.py`)
+
+```
+START
+ |- parse options (--config, --simulate, --no-browser, --logs)
+ |- create logs/<YYYYmmdd_HHMMSS>/
+ |- STEP 0 (skipped with --config)
+ |    list COM ports -> ask module port, PPK2 port (auto), PPK2 voltage (mV)
+ |- open module UART: 115200 8N1, no flow control, DTR preset HIGH (awake) before the port opens
+ |- PPK2: open -> get_modifiers() (calibration) -> use_source_meter() -> set_source_voltage(mV)
+ |- PPK2: start_measuring() -> measurement thread starts (8.5)
+ |- PPK2: toggle_DUT_power("ON")  -> module powered
+ |- DTR HIGH + 500 ms
+ |- STEP 1 (questions skipped with --config) -> save config.json
+ |- poll "AT" every 0.5-1 s until OK (max 30 s)          -> no answer: exit code 2
+ |- send the one-time configuration (8.2)
+ |- STEP 2: start worker thread "usecase-<id>" running REGISTRY[use_case].run(ctx)
+ |    main thread waits; Ctrl+C sets the stop event, and the use case ends after its current step
+ |- clean up: stop PPK2 stream, PPK2 DUT power OFF, close UART and AT log
+ |- STEP 3: write CSV + report.html (8.6), open it in the browser
+END  (exit code 0 = every cycle sent its UDP datagram, 1 = at least one failure)
+```
+
+### 8.2 One-time configuration (`module_config.py`)
+
+| # | Command | Why | Condition |
+|---|---|---|---|
+| 1 | `AT+CFUN=0` | radio off while settings change (15 s timeout) | always |
+| 2 | `AT+CGDCONT=1,"IP","<apn>"` | PDP context 1, IPv4, empty APN = network provided | always |
+| 3 | `AT+CEREG=4` | registration URC with the granted Active-Time and Periodic-TAU | always |
+| 4 | `AT+CMEE=2` | verbose `+CME ERROR` text | always |
+| 5 | `AT+GTRRCREL=2` | local fast RRC release after the last packet (MQ771 1 s, LE270 2 s) | always |
+| 6 | `AT+CPSMS=1,,,"11000010","00000011"` | PSM: T3412 640 h, T3324 6 s. On ERROR, retried with `"01011111"` (310 h) | PSM = yes |
+| 6' | `AT+CPSMS=0` | clear an old PSM setting (stored in NV) | PSM = no |
+| 7 | `AT+CEDRXS=1,4,"0101","0001"` | eDRX Cat-M 81.92 s, PTW 2.56 s. On ERROR, retried without the PTW | eDRX = yes |
+| 8 | `AT+CEDRXS=1,5,"0111","0011"` | eDRX NB-IoT 122.88 s, PTW 10.24 s. Same retry | eDRX = yes |
+| 7' | `AT+CEDRXS=0` | clear an old eDRX setting (stored in NV) | eDRX = no |
+| 9 | `AT+GTLPMMODE=2,1` | DTR controls sleep: LOW = sleep allowed, HIGH = awake | always |
+| 9b | `AT+CSCLK=1` | sleep enable from the Fibocom sleep guide (ERROR tolerated) | LE270 only |
+| 10 | `AT+CFUN=1` | radio on: network attach starts | always |
+| 11 | `AT+CGMR`, `AT+CPSMS?`, `AT+CEDRXS?`, `AT+GTLPMMODE?`, `AT+GTRRCREL?` | read back for the report | always |
+
+After every power-on (use case 2.1), the settings the module does not keep are re-sent: `AT+CEREG=4`, `AT+CMEE=2`, `AT+GTRRCREL=2`, `AT+GTLPMMODE=2,1` (+ `AT+CSCLK=1` on LE270).
+
+### 8.3 Building blocks shared by the use cases (`network.py`, `use_cases/base.py`)
+
+```
+attach_and_send(cycle):
+  phase "attach"    : repeat AT+CEREG? every 2 s until <stat> = 1 (home) or 5 (roaming)   [max 180 s]
+                      keep TAC, cell, RAT, granted Active-Time / Periodic-TAU for the report
+  phase "data_call" : AT+MIPCALL?  -> "+MIPCALL: 1,<ip>" means already up
+                      otherwise AT+MIPCALL=1 -> OK -> wait for URC "+MIPCALL: <ip>"         [max 60 s]
+  phase "udp_tx"    : AT+MIPOPEN=1,,"<server>",<port>,1   -> OK -> URC "+MIPOPEN: 1,1"   (1 = UDP)
+                      AT+MIPSEND=1,"<payload hex>"         -> "+MIPSEND: 1,0,<free>" OK
+                      AT+MIPPUSH=1,"<server>",<port>       -> "+MIPPUSH: 1,0" OK         (0 = sent)
+                      AT+MIPCLOSE=1                         -> OK, "+MIPCLOSE: 1,0"
+                      cycle OK = MIPPUSH status 0
+DTR wake          : DTR HIGH -> wait 500 ms -> "AT" must answer OK within 10 s
+DTR allow sleep   : DTR LOW
+```
+Payload: `"OptimPy cycle {cycle}"` (UTF-8, sent as hex), configurable with `udp_payload_text`.
+
+### 8.4 Use cases
+
+**2.1 Power on, UDP, power off** (`uc_2_1_power_off.py`)
+```
+DTR HIGH (kept HIGH for the whole run)
+PPK2 power OFF -> wait off_time_s                       (cold start for cycle 1 too)
+for cycle = 1..N:
+    begin_cycle ; phase "boot" ; PPK2 power ON
+    poll "AT" until OK (max 30 s)  -> boot_s
+    re-send the volatile settings
+    attach_and_send(cycle)
+    phase "off" ; PPK2 power OFF ; record 1 s of off state ; end_cycle
+    wait off_time_s (not after the last cycle)
+```
+
+**2.2 Power on, UDP, PSM** (`uc_2_2_psm.py`)
+```
+for cycle = 1..N:
+    begin_cycle ; phase "wake" ; DTR wake (HIGH + 500 ms) ; "AT" OK  -> wake_s
+    attach_and_send(cycle)          (cycle 1 also includes the first attach after CFUN=1)
+    warn if +CEREG returned no PSM timers (the network refused PSM)
+    phase "sleep" ; DTR LOW
+        module: last packet -> GTRRCREL fast release -> RRC idle for T3324 (6 s) -> PSM (uA floor)
+    wait sleep_wait_s (240 s, below T3412 so the module never wakes by itself for TAU)
+    end_cycle
+DTR HIGH at the end (module left awake)
+```
+
+**2.3 Power on, UDP, eDRX** (`uc_2_3_edrx.py`)
+```
+for cycle = 1..N:
+    begin_cycle ; phase "wake" ; DTR wake ; "AT" OK
+    attach_and_send(cycle)
+    AT+CEDRXRDP -> granted eDRX cycle / PTW stored for the report
+    phase "sleep" ; DTR LOW
+        module: fast RRC release -> idle with eDRX: deep sleep, wakes every eDRX cycle
+        (81.92 s Cat-M / 122.88 s NB-IoT) and listens to paging during the PTW (2.56 s / 10.24 s)
+    wait sleep_wait_s (240 s)
+    end_cycle
+DTR HIGH at the end
+```
+
+### 8.5 Measurement (`ppk2_controller.py`)
+```
+measurement thread (runs from Step 0 to the end):
+    raw = ppk2.get_data() ; samples_uA, logic = ppk2.get_samples(raw)      (100 000 samples/s)
+    split into 10 ms bins (1000 samples): avg uA, peak uA, last logic byte
+    each bin is added to: run totals, current cycle (sum, count, peak, bin list), current phase
+time base   = sample count / 100 000  (PPK2 clock, not PC clock)
+phase/event = set_phase(name) / mark(text), called by the use case at the moment it acts
+charge uAh  = sum(uA samples) / 100 000 / 3600
+energy mJ   = charge (C) x supply voltage (V) x 1000
+```
+
+### 8.6 Report calculations (`report.py`)
+* **Steady-state averages**: for 2.2 / 2.3 cycles 2..N are averaged, because cycle 1 contains the first attach. For 2.1 every cycle counts.
+* **Sleep floor**: the median of the 10 ms bin averages over the last 30 s of the "sleep" phase. The median ignores paging and TAU spikes.
+* **Time to floor**: time from DTR LOW until the 1 s rolling average is at or below max(2 x floor, floor + 5 uA).
+* **Transaction charge**: wake + attach + data call + UDP + the sleep-phase tail until the floor is reached.
+* **Battery life at the tested interval**: mean current = cycle charge / cycle period, then life = battery mAh / mean mA. For 2.1 the period includes the off time.
+* **Projection for 5 min to 24 h intervals**: (transaction charge + floor x (interval - transaction time)) / interval, then life = battery mAh / that current. Values above 10 years are shown as "> 10 years".
+* **Phase table**: mean duration, mean current, peak and charge per phase, and each phase's share of the cycle charge.
+* **Charts**: average (line) and peak (band) on a log scale from 1 uA to 1 A, phase bands, event markers, the DTR trace from PPK2 D0, and hover read-out. At most 1500 points per chart.
+
+### 8.7 AT logging (`at_client.py`)
+* A reader thread splits the UART stream on CR/LF and stores every line with its time.
+* Log format: `YYYY-MM-DD HH:MM:SS.mmm DIR text`. `TX` = sent, `RX` = answer to a command, `URC` = unsolicited line (e.g. `+CEREG`, `+MIPCALL`), `INFO` = OptimPy notes (DTR changes, timeouts).
+* `send()` waits for `OK` / `ERROR` / `+CME ERROR` / `+CMS ERROR`. `wait_for()` waits for an asynchronous URC that arrives after the command was sent.
+* Unexpected errors and timeouts are counted and listed in the report.
+
+## 9. Project map
+
+```
+OptimPy/
+  main.py                      entry point (Steps 0-3)
+  config_example.json          sample settings for --config
+  requirements.txt             ppk2-api, pyserial
+  .vscode/                     launch configurations, settings, extensions
+  optimpy/
+    settings.py                OptimPyConfig + timer decoding tables
+    console_setup.py           Step 0 / Step 1 questions
+    at_client.py               UART AT driver + AT log
+    ppk2_controller.py         PPK2 power, streaming, cycle/phase statistics
+    dtr_control.py             DTR wake / allow-sleep
+    module_config.py           one-time AT configuration + volatile re-send
+    network.py                 CEREG, MIPCALL, UDP helpers
+    report.py                  HTML report + CSV
+    simulator.py               fake module + fake PPK2 for --simulate
+    use_cases/
+      base.py                  shared context, results, attach_and_send
+      uc_2_1_power_off.py      use case 2.1
+      uc_2_2_psm.py            use case 2.2
+      uc_2_3_edrx.py           use case 2.3
+```

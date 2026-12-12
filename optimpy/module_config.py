@@ -6,7 +6,8 @@ The sequence is exactly the one requested, in this order:
     AT+CEREG=4                       registration URC incl. PSM timers (Active-Time, Periodic-TAU)
     AT+CMEE=2                        verbose error text (+CME ERROR: <text>)
     AT+GTRRCREL=2                    local quick RRC release (RAI-like fast release after the last packet)
-    [PSM yes]  AT+CPSMS=1,,,"01011111","00000011"     request T3412 / T3324
+    [PSM yes]  AT+CPSMS=1,,,"11000010","00000011"     T3412 640 h (~1 month), T3324 6 s
+               (if ERROR: AT+CPSMS=1,,,"01011111","00000011", T3412 310 h)
     [PSM no]   AT+CPSMS=0                              make sure PSM from an earlier test is off
     [eDRX yes] AT+CEDRXS=1,4,"0101","0001"            Cat-M: 81.92 s cycle (+ PTW nibble)
                AT+CEDRXS=1,5,"0111","0011"            NB-IoT: 122.88 s cycle, 10.24 s PTW
@@ -49,16 +50,21 @@ def run_initial_configuration(at, cfg, log=print) -> dict:
     seq.append((f"AT+CEREG={cfg.cereg_mode}", 3, False))  # CEREG mode 4
     seq.append((f"AT+CMEE={cfg.cmee_mode}", 3, False))  # verbose errors
     seq.append((f"AT+GTRRCREL={cfg.rrc_release_value}", 3, False))  # RRC fast release (RAI)
-    if cfg.psm_enabled:  # question 2 answered yes
-        seq.append((f'AT+CPSMS=1,,,"{cfg.psm_t3412_bits}","{cfg.psm_t3324_bits}"', 3, False))  # request PSM timers
-    else:  # question 2 answered no
+    if not cfg.psm_enabled:  # question 2 answered no
         seq.append(("AT+CPSMS=0", 3, True))  # PSM off (CPSMS is stored in NV, so clear old settings)
     edrx_cmds = []  # eDRX commands added below
+    psm_cmd = f'AT+CPSMS=1,,,"{cfg.psm_t3412_bits}","{cfg.psm_t3324_bits}"'  # requested PSM timers (T3412 ~1 month)
     if cfg.edrx_enabled:  # question 3 answered yes
         for act, cyc, ptw in ((4, cfg.edrx_catm_cycle, cfg.edrx_catm_ptw), (5, cfg.edrx_nb_cycle, cfg.edrx_nb_ptw)):  # Cat-M then NB-IoT
             edrx_cmds.append((act, cyc, ptw))  # remember the values
     for command, timeout, tolerated in seq:  # send the first part of the sequence
         _send(at, command, timeout, tolerated, summary)  # send and record
+    if cfg.psm_enabled:  # question 2 answered yes: PSM with T3412 fallback
+        resp = at.send(psm_cmd, timeout=3, quiet_error=True)  # try the ~1 month T3412 (unit 110 = 320 h)
+        summary["commands"].append((psm_cmd, " | ".join(resp.lines + [resp.final])))  # record it
+        if not resp.ok:  # module refused unit 110 (Fibocom PSM guide lists it as LE series only)
+            log(f"[CFG] T3412 \"{cfg.psm_t3412_bits}\" refused, retrying with \"{cfg.psm_t3412_fallback_bits}\" (310 h)")  # explain
+            _send(at, f'AT+CPSMS=1,,,"{cfg.psm_t3412_fallback_bits}","{cfg.psm_t3324_bits}"', 3, False, summary)  # longest 10 h-unit value
     if cfg.edrx_enabled:  # eDRX commands with PTW fallback
         for act, cyc, ptw in edrx_cmds:  # one command per access technology
             if cfg.edrx_send_ptw:  # try the 4-parameter form first
