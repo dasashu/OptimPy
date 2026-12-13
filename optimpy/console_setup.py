@@ -102,6 +102,7 @@ def ask_step1(cfg: OptimPyConfig) -> None:
             cfg.udp_server_ip = ask("UDP server IP address", "")  # ask again
         cfg.udp_server_port = ask("UDP server port", cfg.udp_server_port, cast=int)  # UDP port
         cfg.udp_payload_text = ask("UDP payload text ({cycle} = cycle number)", cfg.udp_payload_text)  # datagram content
+    cfg.downlink_wait_s = ask("Downlink receive window after each uplink, seconds (0 = do not wait for server data)", cfg.downlink_wait_s, cast=float)  # +MIPRUDP / +MQTTMSG window
 
 
 def ask_mqtt(cfg: OptimPyConfig) -> None:
@@ -115,4 +116,6 @@ def ask_mqtt(cfg: OptimPyConfig) -> None:
     cfg.mqtt_password = ask("MQTT password (Enter = none)", cfg.mqtt_password or "")  # password (stored in the run config JSON)
     cfg.mqtt_topic = ask("MQTT topic", cfg.mqtt_topic)  # topic
     cfg.mqtt_qos = ask("MQTT QoS", cfg.mqtt_qos, choices=["0", "1", "2"], cast=int)  # QoS
+    sub = ask("MQTT downlink topic to subscribe to ({topic} = publish topic, - = none)", cfg.mqtt_sub_topic or "-")  # AT+MQTTSUB topic
+    cfg.mqtt_sub_topic = "" if sub.strip() in ("", "-") else sub.strip()  # "" = no subscription
     cfg.mqtt_payload_text = ask("MQTT message text ({cycle} = cycle number)", cfg.mqtt_payload_text)  # message

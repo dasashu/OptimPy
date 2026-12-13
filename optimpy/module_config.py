@@ -18,6 +18,7 @@ The sequence is exactly the one requested, in this order:
     [eDRX yes] AT+CEDRXS=1,4,"0101","0001"            Cat-M: 81.92 s cycle (+ PTW nibble)
                AT+CEDRXS=1,5,"0111","0011"            NB-IoT: 122.88 s cycle, 10.24 s PTW
     [eDRX no]  AT+CEDRXS=0                             make sure eDRX from an earlier test is off
+    AT+GTSET="IPRFMT",0              received socket data reported as +MIPRUDP / +MIPRTCP with hex data (downlink)
     AT+GTLPMMODE=2,1                 DTR pin controls UART sleep (DTR low = sleep allowed, high = awake)
     AT+CFUN=1                        full functionality: the module attaches to the network
 
@@ -77,6 +78,7 @@ def common_settings(cfg) -> list:
             items.append(ATSetting(f"eDRX {rat} (CEDRXS)", alts, query="AT+CEDRXS?"))  # stored in NV
     else:  # eDRX = no
         items.append(ATSetting("eDRX off (CEDRXS)", ["AT+CEDRXS=0"], tolerated=True, query="AT+CEDRXS?"))  # clear any old NV value
+    items.append(ATSetting("Downlink data format hex (GTSET IPRFMT)", ['AT+GTSET="IPRFMT",0'], tolerated=True, persistent=False))  # +MIPRUDP data hex encoded
     items.append(ATSetting("DTR sleep control (GTLPMMODE)", [f"AT+GTLPMMODE={cfg.lpm_dtr_mode}"], persistent=not le, query="AT+GTLPMMODE?"))  # MQ771 NV, LE270 not
     if le:  # LE series only (Fibocom sleep guide, table 4)
         items.append(ATSetting("Sleep enable (CSCLK, LE270)", ["AT+CSCLK=1"], tolerated=True, persistent=False, query="AT+CSCLK?"))  # ERROR tolerated

@@ -19,6 +19,7 @@ Step 3  write the HTML summary + CSV + full AT log, and open the report in the b
 | **Measurement** | PPK2 source meter, 100 kS/s, reduced to 10 ms bins, exact charge (uAh) and energy (mJ) per cycle and per phase, DTR level on PPK2 D0 |
 | **Outputs** | Per run, in `OptimPy/logs/UC<usecase>_<datetime>/`: `<name>_at_log.txt` (all modem UART traffic with timestamps), `<name>_report.html`, CSV data, `<name>_config.json` to repeat the run |
 | **Defaults** | 115200 baud, 3.8 V, T3412 640 h (~1 month), T3324 6 s, eDRX Cat-M 81.92 s / PTW 2.56 s, NB-IoT 122.88 s / PTW 10.24 s, RAI / RRC release 2 s, sleep 240 s. **One set of settings for all use cases and both modules** (section 4a) |
+| **Downlink (server to module)** | After each uplink the UDP socket / MQTT connection stays open for a 5 s receive window. Data from the server (`+MIPRUDP`, `+MQTTMSG`) is decoded, printed in green, logged, marked on the trace, listed in the report, and passed to `downlink_actions.py` so the app can act on it (section 8.3a) |
 | **Runs without hardware** | `python main.py --simulate`: built-in module + PPK2 simulator for all four use cases (reports are marked SIMULATED), see section 2a |
 
 ## 1. Hardware set-up
@@ -57,6 +58,7 @@ python main.py --simulate --config my.json      # repeat a saved configuration o
 ```
 or pick **"OptimPy: simulator demo (no hardware)"** in VS Code (F5).
 
+* **Fake downlink.** After `AT+MIPPUSH` it sends back `+MIPRUDP` with "ACK " + your payload. After `AT+MQTTPUB` it sends `+MQTTMSG` on the subscribed topic: "hello from broker #n", and every second time the command `CSQ`, so you can see the action hook run.
 * **Fake module.** It answers on a fake serial port like an MQ771 / LE270. This includes every AT command OptimPy sends (CFUN, CEREG, CPSMS, CEDRXS, GTRRCREL, MIPCALL, MIPOPEN, MIPSEND, MIPPUSH, MQTTUSER, MQTTOPEN, MQTTPUB, MQTTCLOSE, ...) and the unsolicited messages (`+CEREG`, `+MIPCALL`, `+MQTTOPEN`, ...). It also stops answering while DTR is low, the way the real module does.
 * **Fake PPK2.** It produces a current trace from the fake module's state: boot, attach, connected, transmit bursts, the RRC release tail, idle DRX paging, the eDRX paging window, the PSM floor and power off. It also records DTR on D0.
 * **Same code path.** Everything else runs exactly as on the bench: the common settings, the use case threads, the AT log, the run folder and the HTML report. That makes the simulator good for checking a configuration before a customer visit, training a colleague, showing what the report looks like, and testing code changes.
@@ -89,6 +91,7 @@ AT+CPSMS=1,,,"11000010","00000011"         // only if PSM = yes: T3412 640 h (~1
                                            // if the module answers ERROR: retried with "01011111" (310 h)
 AT+CEDRXS=1,4,"0101","0001"                // only if eDRX = yes, Cat-M  (otherwise AT+CEDRXS=0)
 AT+CEDRXS=1,5,"0111","0011"                // only if eDRX = yes, NB-IoT
+AT+GTSET="IPRFMT",0                        // received UDP / TCP data reported as +MIPRUDP / +MIPRTCP with hex data
 AT+GTLPMMODE=2,1                           // DTR low = sleep allowed, DTR high = awake
 AT+CFUN=1
 ```
@@ -242,12 +245,33 @@ attach_and_send(cycle):
   phase "udp_tx"    : AT+MIPOPEN=1,,"<server>",<port>,1   -> OK -> URC "+MIPOPEN: 1,1"   (1 = UDP)
                       AT+MIPSEND=1,"<payload hex>"         -> "+MIPSEND: 1,0,<free>" OK
                       AT+MIPPUSH=1,"<server>",<port>       -> "+MIPPUSH: 1,0" OK         (0 = sent)
+  phase "rx_wait"   : socket still open, wait up to downlink_wait_s (5 s) for "+MIPRUDP: ..." (section 8.3a)
                       AT+MIPCLOSE=1                         -> OK, "+MIPCLOSE: 1,0"
                       cycle OK = MIPPUSH status 0
 DTR wake          : DTR HIGH -> wait 500 ms -> "AT" must answer OK within 10 s
 DTR allow sleep   : DTR LOW
 ```
 Payload: `"OptimPy cycle {cycle}"` (UTF-8, sent as hex), configurable with `udp_payload_text`.
+
+### 8.3a Downlink: unsolicited indications from the server (`downlink.py`, `downlink_actions.py`)
+
+The module reports data sent by the server as unsolicited result codes (URCs). OptimPy watches for them during the whole run:
+
+| URC | Meaning | What OptimPy does |
+|---|---|---|
+| `+MIPRUDP: <ip>,<port>,<socket>,<left>,<hex>` | UDP datagram received | hex decoded to text, printed, logged, reported |
+| `+MIPRTCP: <socket>,<left>,<hex>` | TCP data received | same |
+| `+MQTTMSG: <n>,<qos>,"<topic>","<payload>"` | MQTT message on a subscribed topic (payload may also come on the next line) | same |
+| `+MQTTBREAK: <n>,<cause>` | MQTT connection lost (1 = server / ping, 2 = link down, 3 = not registered) | shown as an indication, added to the cycle notes |
+| `+MIPSTAT`, `+MQTTMSGI` | socket state change, buffered-mode notice | shown and reported |
+
+How it works:
+1. The AT reader thread matches every received line against the registered URC patterns (`ATClient.add_urc_handler`). A match is decoded at once, printed in green as `[DOWNLINK UDP] from <ip>:<port> (n bytes): <text>`, written to the AT log with direction `DL`, and marked on the current trace.
+2. A module can only receive while it is reachable: a UDP reply only while the socket is open, an MQTT message only while the client is connected and subscribed, and nothing in PSM. So after each uplink the use case opens a **receive window** of `downlink_wait_s` (5 s) in phase `rx_wait`, before `AT+MIPCLOSE` / `AT+MQTTCLOSE`. The window ends 0.5 s after the first message arrives, or at the timeout. No message is a note, not a failure. The `rx_wait` phase shows in the energy breakdown what listening for a reply costs.
+3. For each message received, `on_downlink(msg, ctx)` in `optimpy/downlink_actions.py` is called. It runs in the use case thread while the connection is still open, so it may send AT commands. Built in: a downlink text `CSQ` makes the module run `AT+CSQ`, and `CEREG` runs `AT+CEREG?`, with the answer added to the report. Edit this file to add your own actions.
+4. The report gets a **Downlink messages** table (time, cycle, type, source, size, decoded text, hex), and the cycle notes list each message.
+
+Fibo Test Server: it sends a UDP downlink as the reply to the device's next uplink, which arrives inside the window. For MQTT it publishes an ACK on `<topic>/ack`, which is the default `mqtt_sub_topic`.
 
 ### 8.4 Use cases (every AT command of a cycle)
 
@@ -259,6 +283,7 @@ UDP settings used in every cycle (Step 1 questions or the config JSON):
 | `udp_server_port` | `5000` | UDP port of your server |
 | `udp_payload_text` | `OptimPy cycle {cycle}` | datagram content, `{cycle}` becomes the cycle number. It is sent hex-encoded, so "OptimPy cycle 1" becomes `4F7074696D5079206379636C652031` (15 bytes) |
 | `udp_socket_id` | `1` | socket number used by MIPOPEN / MIPSEND / MIPPUSH / MIPCLOSE |
+| `downlink_wait_s` | `5` | seconds the socket stays open after MIPPUSH to receive the server reply (`+MIPRUDP`). 0 = close right away |
 
 **2.1 Power on, UDP, power off** (`uc_2_1_power_off.py`)
 ```
@@ -278,6 +303,8 @@ for cycle = 1..N:
         AT+MIPOPEN=1,,"<udp_server_ip>",<udp_server_port>,1      OK, then URC "+MIPOPEN: 1,1"  (last 1 = UDP)
         AT+MIPSEND=1,"<payload as hex>"                          "+MIPSEND: 1,0,<free buffer>"  OK
         AT+MIPPUSH=1,"<udp_server_ip>",<udp_server_port>         "+MIPPUSH: 1,0"  OK   <- 0 = datagram sent
+        ---- downlink receive window (socket still open) --------------- phase "rx_wait"
+        wait up to downlink_wait_s for URC "+MIPRUDP: <ip>,<port>,1,<left>,<hex>" -> decode, print, on_downlink()
         AT+MIPCLOSE=1                                            OK, then URC "+MIPCLOSE: 1,0"
         cycle result = OK only if +MIPPUSH status is 0
         ---- power off ---------------------------------------------------- phase "off"
@@ -300,6 +327,8 @@ for cycle = 1..N:
         AT+MIPOPEN=1,,"<udp_server_ip>",<udp_server_port>,1      OK, then URC "+MIPOPEN: 1,1"  (last 1 = UDP)
         AT+MIPSEND=1,"<payload as hex>"                          "+MIPSEND: 1,0,<free buffer>"  OK
         AT+MIPPUSH=1,"<udp_server_ip>",<udp_server_port>         "+MIPPUSH: 1,0"  OK   <- 0 = datagram sent
+        ---- downlink receive window (socket still open) --------------- phase "rx_wait"
+        wait up to downlink_wait_s for URC "+MIPRUDP: <ip>,<port>,1,<left>,<hex>" -> decode, print, on_downlink()
         AT+MIPCLOSE=1                                            OK, then URC "+MIPCLOSE: 1,0"
         cycle result = OK only if +MIPPUSH status is 0
         if +CEREG shows no Active-Time / Periodic-TAU: note "network did not grant PSM"
@@ -327,6 +356,8 @@ for cycle = 1..N:
         AT+MIPOPEN=1,,"<udp_server_ip>",<udp_server_port>,1      OK, then URC "+MIPOPEN: 1,1"  (last 1 = UDP)
         AT+MIPSEND=1,"<payload as hex>"                          "+MIPSEND: 1,0,<free buffer>"  OK
         AT+MIPPUSH=1,"<udp_server_ip>",<udp_server_port>         "+MIPPUSH: 1,0"  OK   <- 0 = datagram sent
+        ---- downlink receive window (socket still open) --------------- phase "rx_wait"
+        wait up to downlink_wait_s for URC "+MIPRUDP: <ip>,<port>,1,<left>,<hex>" -> decode, print, on_downlink()
         AT+MIPCLOSE=1                                            OK, then URC "+MIPCLOSE: 1,0"
         cycle result = OK only if +MIPPUSH status is 0
         AT+CEDRXRDP                  "+CEDRXRDP: <AcT>,<requested>,<granted>,<PTW>"  -> granted eDRX in the report
@@ -353,7 +384,10 @@ for cycle = 1..N:
         ---- MQTT transaction ------------------------------------------- phase "mqtt_tx"
         AT+MQTTUSER=1,"<mqtt_username>","<mqtt_password>","<mqtt_client_id>"     OK
         AT+MQTTOPEN=1,"<mqtt_broker>",<mqtt_port>,<clean_session>,<keepalive>    OK, URC "+MQTTOPEN: 1,1"   (1 = connected)
+        AT+MQTTSUB=1,"<mqtt_topic>/ack",<sub_qos>                                OK, URC "+MQTTSUB: 1,1"    (1 = subscribed)
         AT+MQTTPUB=1,"<mqtt_topic>",<qos>,<retain>,"<message>"                   OK, URC "+MQTTPUB: 1,1"    (1 = published)
+        ---- downlink receive window (still connected) ----------------- phase "rx_wait"
+        wait up to downlink_wait_s for URC +MQTTMSG: 1,<qos>,"<topic>","<payload>" -> decode, print, on_downlink()
         AT+MQTTCLOSE=1                                                           OK, URC "+MQTTCLOSE: 1,1"
         cycle result = OK only if +MQTTPUB status is 1
         [eDRX] AT+CEDRXRDP            granted eDRX values for the report
@@ -372,6 +406,9 @@ MQTT settings (Step 1 questions or the config JSON):
 | `mqtt_client_id` | `OptimPy` | ClientID sent to the broker |
 | `mqtt_username`, `mqtt_password` | empty | broker credentials (empty = anonymous) |
 | `mqtt_topic` | `optimpy/test` | topic published to |
+| `mqtt_sub_topic` | `{topic}/ack` | downlink topic subscribed before publishing; `{topic}` = `mqtt_topic`, so the default is `optimpy/test/ack` (Fibo Test Server publishes its ACK there). Empty = no subscription |
+| `mqtt_sub_qos` | `1` | QoS of the subscription |
+| `downlink_wait_s` | `5` | receive window after the publish (also used by UDP). 0 = close right away |
 | `mqtt_qos` | `1` | 0, 1 (waits for PUBACK) or 2 |
 | `mqtt_retain`, `mqtt_clean_session`, `mqtt_keepalive_s` | `0`, `1`, `60` | retain flag, clean session, keep-alive (1 to 300 s) |
 | `mqtt_payload_text` | `OptimPy MQTT cycle {cycle}` | message text, at most 1024 bytes. A `"` is replaced by `'`, because a double quote would end the AT parameter |
@@ -389,6 +426,8 @@ TX   AT+MIPSEND=1,"4F7074696D5079206379636C652031"
 RX   +MIPSEND: 1,0,2030
 TX   AT+MIPPUSH=1,"203.0.113.10",5000
 RX   +MIPPUSH: 1,0
+URC  +MIPRUDP: 203.0.113.10,5000,1,0,41434B204F7074696D5079206379636C652031
+DL   [DOWNLINK UDP] from 203.0.113.10:5000 (19 bytes): ACK OptimPy cycle 1
 TX   AT+MIPCLOSE=1
 URC  +MIPCLOSE: 1,0
 ```
@@ -436,7 +475,9 @@ OptimPy/
     ppk2_controller.py         PPK2 power, streaming, cycle/phase statistics
     dtr_control.py             DTR wake / allow-sleep
     module_config.py           common_settings(): the ONE list of module settings + configuration / re-send
-    network.py                 CEREG, MIPCALL, UDP helpers
+    network.py                 CEREG, MIPCALL, UDP and MQTT helpers (with the receive window hook)
+    downlink.py                URC handlers: decodes +MIPRUDP / +MIPRTCP / +MQTTMSG / +MQTTBREAK
+    downlink_actions.py        on_downlink(): what to do with a server message (edit this)
     report.py                  HTML report (Fibocom colours) + CSV
     ui.py                      console colours (Fibocom palette)
     simulator.py               fake module (incl. MQTT answers) + fake PPK2 for --simulate

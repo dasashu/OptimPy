@@ -34,6 +34,7 @@ from optimpy.module_config import run_initial_configuration  # Step 1 AT sequenc
 from optimpy.use_cases import REGISTRY  # use case files
 from optimpy.use_cases.base import RunContext  # context passed to the use cases
 from optimpy.report import build_report  # HTML summary
+from optimpy.downlink import DownlinkMonitor  # decodes data / indications sent by the server (+MIPRUDP, +MQTTMSG, ...)
 
 
 def parse_args():
@@ -76,6 +77,7 @@ def main() -> int:
     run_dir = None  # logs/UC<usecase>_<datetime>/ - created once the use case is chosen in Step 1
     at.open(initial_dtr=DtrController.serial_dtr_for(True, cfg.dtr_inverted_by_board))  # open at 115200 with DTR HIGH (awake)
     ppk = PPK2Controller(cfg.ppk2_port, cfg.ppk2_source_mv, dtr_channel=cfg.ppk2_dtr_channel, simulator=sim_ppk)  # PPK2 wrapper
+    downlink = DownlinkMonitor(at, ppk)  # listens to every unsolicited downlink indication for the whole run
     dtr = DtrController(at, cfg.dtr_backend, cfg.dtr_inverted_by_board, ppk2=ppk, settle_s=cfg.wake_settle_s)  # DTR control
     stop = threading.Event()  # Ctrl+C flag
     results = []  # use case results
@@ -110,7 +112,7 @@ def main() -> int:
 
         # -------------------------------------------------------- Step 2: use case in a worker thread
         uc = REGISTRY[cfg.use_case]  # selected use case file
-        ctx = RunContext(cfg=cfg, at=at, ppk=ppk, dtr=dtr, stop=stop, settings=config_summary["settings"])  # shared context incl. the common settings
+        ctx = RunContext(cfg=cfg, at=at, ppk=ppk, dtr=dtr, stop=stop, settings=config_summary["settings"], downlink=downlink)  # shared context incl. the common settings and the downlink monitor
         holder = {}  # receives the results from the thread
 
         def worker():  # thread body
@@ -138,7 +140,7 @@ def main() -> int:
     if run_dir is None:  # stopped before Step 1 finished
         print(f"Run stopped early. AT log: {os.path.abspath(at.log_path)}")  # the log is still kept
         return 2  # no report without a use case
-    path = build_report(run_dir, cfg, results, config_summary, at, started, uc.NAME if uc else "")  # HTML summary
+    path = build_report(run_dir, cfg, results, config_summary, at, started, uc.NAME if uc else "", downlink=downlink)  # HTML summary
     print(ui.section("Report") + "  " + ui.ok(os.path.abspath(path)))  # where it is
     if not args.no_browser:  # open it
         webbrowser.open("file://" + os.path.abspath(path))  # default browser

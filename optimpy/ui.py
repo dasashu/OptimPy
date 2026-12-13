@@ -59,6 +59,8 @@ def warn(text: str) -> str:
 
 
 def at_line(direction: str, line: str) -> str:
-    """Colour an AT log line for the console (TX blue, RX steel, URC sky, INFO amber)."""
+    """Colour an AT log line for the console (TX blue, RX steel, URC sky, INFO amber, DL green)."""
+    if direction == "DL":  # decoded downlink message: stands out in green bold
+        return color(line, GOOD, True)  # green bold
     rgb = {"TX": FIBO_BLUE, "RX": STEEL, "URC": FIBO_SKY, "INFO": WARN}.get(direction, MIST)  # colour per direction
     return color(line, rgb)  # coloured line

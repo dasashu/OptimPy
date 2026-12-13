@@ -100,6 +100,9 @@ class FakeModuleSerial:
         self._lock = threading.Lock()  # protects _out
         self._dtr = False  # pyserial dtr attribute (False = de-asserted = pin HIGH)
         self.timeout = 0.05  # same read timeout as the real port
+        self._udp_payload = {}  # socket id -> hex data of the last AT+MIPSEND (echoed back as the "server reply")
+        self._mqtt_sub = {}  # client number -> subscribed topic (downlink)
+        self._downlinks = 0  # number of simulated downlink messages sent (alternates the MQTT content)
 
     # --- pyserial compatible attributes -------------------------------------------------
     @property
@@ -199,6 +202,8 @@ class FakeModuleSerial:
             self._emit(f"+MIPOPEN: {sid},1", 0.2)  # socket active
         elif up.startswith("AT+MIPSEND="):  # store data
             sid = re.match(r"AT\+MIPSEND=(\d+)", up).group(1)  # socket id
+            hexdata = re.search(r'"([0-9A-F]*)"', up)  # hex payload
+            self._udp_payload[sid] = hexdata.group(1) if hexdata else ""  # remember it for the echo
             self._emit(f"+MIPSEND: {sid},0,2030")  # buffer status
             self._emit("OK", 0.03)  # final result
         elif up.startswith("AT+MIPPUSH="):  # send datagram
@@ -207,6 +212,11 @@ class FakeModuleSerial:
             w.touch()  # radio activity
             self._emit(f"+MIPPUSH: {sid},0")  # status 0 = success
             self._emit("OK", 0.03)  # final result
+            dest = re.search(r'"([^"]+)",(\d+)', cmd)  # server ip and port
+            ip, port = (dest.group(1), dest.group(2)) if dest else ("0.0.0.0", "0")  # source of the reply
+            reply = b"ACK ".hex().upper() + self._udp_payload.get(sid, "")  # simulated echo server: "ACK " + payload
+            self._emit(f"+MIPRUDP: {ip},{port},{sid},0,{reply}", 0.6)  # downlink datagram ~0.6 s later (round trip)
+            w.last_activity = time.time() + 0.6  # radio busy until the reply
         elif up.startswith("AT+MIPCLOSE="):  # close socket
             sid = re.match(r"AT\+MIPCLOSE=(\d+)", up).group(1)  # socket id
             self._emit("OK")  # accepted
@@ -220,6 +230,14 @@ class FakeModuleSerial:
             self._emit("OK")  # accepted
             self._emit(f"+MQTTOPEN: {n},1", 0.9)  # connected after ~0.9 s (round trips to the broker)
             w.last_activity = time.time() + 0.9  # radio busy until CONNACK
+        elif up.startswith("AT+MQTTSUB="):  # MQTT subscribe (downlink topic)
+            sub = re.match(r'AT\+MQTTSUB=(\d+),"([^"]*)"', cmd, re.I)  # client number + topic (original case)
+            n = sub.group(1) if sub else "1"  # client number
+            self._mqtt_sub[n] = sub.group(2) if sub else ""  # remember the topic
+            w.touch()  # radio activity (SUBSCRIBE / SUBACK)
+            self._emit("OK")  # accepted
+            self._emit(f"+MQTTSUB: {n},1", 0.3)  # subscribed
+            w.last_activity = time.time() + 0.3  # radio busy until SUBACK
         elif up.startswith("AT+MQTTPUB="):  # MQTT publish
             n = re.match(r"AT\+MQTTPUB=(\d+)", up).group(1)  # client number
             w.tx_until = time.time() + 0.3  # uplink PUBLISH
@@ -227,8 +245,17 @@ class FakeModuleSerial:
             self._emit("OK")  # accepted
             self._emit(f"+MQTTPUB: {n},1", 0.4)  # published (QoS 1: after PUBACK)
             w.last_activity = time.time() + 0.4  # radio busy until PUBACK
+            if self._mqtt_sub.get(n):  # subscribed: the simulated broker sends a downlink message
+                self._downlinks += 1  # count them
+                text = "CSQ" if self._downlinks % 2 == 0 else f"hello from broker #{self._downlinks}"  # every 2nd one is a command
+                self._emit(f'+MQTTMSG: {n},1,"{self._mqtt_sub[n]}","{text}"', 0.9)  # PUBLISH from the broker
+                w.last_activity = time.time() + 0.9  # radio busy until it arrives
+        elif up == "AT+CSQ":  # signal quality (used by the downlink "CSQ" action)
+            self._emit("+CSQ: 18,99")  # RSSI 18 = -77 dBm
+            self._emit("OK", 0.03)  # final result
         elif up.startswith("AT+MQTTCLOSE="):  # MQTT disconnect
             n = re.match(r"AT\+MQTTCLOSE=(\d+)", up).group(1)  # client number
+            self._mqtt_sub.pop(n, None)  # subscriptions end with the connection (clean session)
             w.touch()  # radio activity (DISCONNECT + TCP FIN)
             self._emit("OK")  # accepted
             self._emit(f"+MQTTCLOSE: {n},1", 0.3)  # closed

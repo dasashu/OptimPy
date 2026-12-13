@@ -64,6 +64,7 @@ class ATClient:
         self._rx_buffer = b""  # bytes received but not yet terminated by CR/LF
         self.stats = {"commands": 0, "errors": 0, "timeouts": 0}  # counters shown in the HTML report
         self.failed_commands = []  # list of (command, final) for commands that did not return OK
+        self._urc_handlers = []  # list of (compiled regex, callback) for unsolicited lines (downlink data, MQTT, ...)
 
     # ------------------------------------------------------------------ open / close
     def open(self, initial_dtr: bool | None = None) -> None:
@@ -163,6 +164,22 @@ class ATClient:
             self._lines.append(text)  # queue the line for send()
             self._lines_cv.notify_all()  # wake send()
         self.log("RX" if busy else "URC", text)  # lines outside a command are unsolicited result codes
+        for regex, callback in list(self._urc_handlers):  # registered unsolicited-indication handlers
+            match = regex.match(text)  # does this line belong to the handler?
+            if match:  # yes
+                try:  # a buggy handler must never kill the reader thread
+                    callback(match, text, now)  # handlers run in the reader thread: they must NOT send AT commands
+                except Exception as exc:  # report and continue
+                    self.log("INFO", f"URC handler error for '{text}': {exc}")  # visible in the AT log
+
+    def add_urc_handler(self, pattern: str, callback) -> None:
+        """Call callback(match, line, timestamp) for every received line matching pattern (regex, from line start).
+
+        Used by downlink.DownlinkMonitor for +MIPRUDP / +MIPRTCP / +MQTTMSG / +MQTTBREAK.
+        Lines are matched whether they arrive alone (URC) or in the middle of a command answer (RX).
+        The callback runs in the reader thread, so it must be quick and must not call send().
+        """
+        self._urc_handlers.append((re.compile(pattern), callback))  # registered for the rest of the run
 
     # ------------------------------------------------------------------ commands
     def send(self, command: str, timeout: float = 5.0, quiet_error: bool = False) -> ATResponse:

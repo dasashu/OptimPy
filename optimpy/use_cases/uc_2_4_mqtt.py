@@ -12,7 +12,9 @@ Every AT command of one cycle (Fibocom MTC MQTT application guide V1.3 section 3
     AT+MIPCALL? / AT+MIPCALL=1 -> "+MIPCALL: <ip>"                          phase "data_call"
     AT+MQTTUSER=1,"<user>","<password>","<ClientID>"         -> OK          phase "mqtt_tx"
     AT+MQTTOPEN=1,"<broker>",<port>,<clean>,<keepalive>     -> "+MQTTOPEN: 1,1"   (TCP + CONNECT/CONNACK)
+    AT+MQTTSUB=1,"<topic>/ack",<qos>                        -> "+MQTTSUB: 1,1"    (downlink subscription)
     AT+MQTTPUB=1,"<topic>",<qos>,<retain>,"<message>"        -> "+MQTTPUB: 1,1"    (1 = published)
+    wait up to downlink_wait_s for "+MQTTMSG: 1,<qos>,"<topic>","<payload>""     phase "rx_wait"
     AT+MQTTCLOSE=1                                           -> "+MQTTCLOSE: 1,1"  (DISCONNECT + TCP close)
     [eDRX] AT+CEDRXRDP (granted eDRX values for the report)
     DTR LOW, wait sleep_wait_s (240 s)                                      phase "sleep"

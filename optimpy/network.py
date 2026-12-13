@@ -7,11 +7,14 @@ AT sequence used (Fibocom MTC TCP/UDP application guide V1.4 + TCP/UDP AT manual
     AT+MIPOPEN=<id>,,"<ip>",<port>,1  -> OK, then async URC "+MIPOPEN: <id>,1"  (protocol 1 = IPv4 UDP)
     AT+MIPSEND=<id>,"<hex data>"      -> "+MIPSEND: <id>,0,<free>" OK  (data stored in the socket buffer)
     AT+MIPPUSH=<id>,"<ip>",<port>     -> "+MIPPUSH: <id>,0" OK         (datagram handed to the stack)
+    [receive window, cfg.downlink_wait_s] -> "+MIPRUDP: <ip>,<port>,<id>,<left>,<hex data>" if the server answers
     AT+MIPCLOSE=<id>                  -> OK, then "+MIPCLOSE: <id>,0"
 MQTT (Fibocom MTC MQTT application guide V1.3 section 3.1 + MQTT AT manual V1.5):
     AT+MQTTUSER=<n>,"<user>","<password>","<ClientID>"   -> OK         (credentials, before every open)
     AT+MQTTOPEN=<n>,"<broker>",<port>,<clean>,<keepalive> -> OK, then URC "+MQTTOPEN: <n>,1"  (1 = connected)
+    AT+MQTTSUB=<n>,"<sub topic>",<qos>                    -> OK, then URC "+MQTTSUB: <n>,1"   (1 = subscribed, downlink)
     AT+MQTTPUB=<n>,"<topic>",<qos>,<retain>,"<message>"   -> OK, then URC "+MQTTPUB: <n>,1"   (1 = published)
+    [receive window, cfg.downlink_wait_s]                 -> "+MQTTMSG: <n>,<qos>,"<topic>","<payload>"" if the broker sends one
     AT+MQTTCLOSE=<n>                                      -> OK, then URC "+MQTTCLOSE: <n>,1" (1 = closed)
 Note: for MQ771 AT+MIPCALL only supports <operation>[,<cid>] - the APN comes from AT+CGDCONT.
 """
@@ -79,8 +82,12 @@ def ensure_data_call(at, timeout_s: float = 60) -> str | None:
     return match.group(1)  # local IP address
 
 
-def udp_send(at, socket_id: int, server_ip: str, server_port: int, payload: bytes, timeout_s: float = 15) -> dict:
-    """Open a UDP socket, send one datagram, close the socket. Returns a dict with timings / result."""
+def udp_send(at, socket_id: int, server_ip: str, server_port: int, payload: bytes, timeout_s: float = 15, before_close=None) -> dict:
+    """Open a UDP socket, send one datagram, close the socket. Returns a dict with timings / result.
+
+    before_close: optional callable run after a successful MIPPUSH while the socket is still open
+    (the downlink receive window: a server reply is only delivered while the socket is open).
+    """
     result = {"ok": False, "bytes": len(payload), "step": ""}  # result container
     t0 = time.time()  # start time
     start = time.time()  # reference for the URC search
@@ -100,13 +107,20 @@ def udp_send(at, socket_id: int, server_ip: str, server_port: int, payload: byte
         line = resp.first("+MIPPUSH:")  # "+MIPPUSH: <id>,<status>[,<len>]"
         result["ok"] = bool(resp.ok and line and line.split(":")[1].split(",")[1].strip() == "0")  # status 0 = success
         result["step"] = "sent" if result["ok"] else f"MIPPUSH {resp.final} {line or ''}"  # outcome
+        result["sent_s"] = round(time.time() - t0, 3)  # time until the datagram was handed to the stack
+        if result["ok"] and before_close is not None:  # downlink receive window
+            before_close()  # socket still open: +MIPRUDP can arrive
     at.send(f"AT+MIPCLOSE={socket_id}", timeout=5, quiet_error=True)  # close the socket (frees it for the next cycle)
     result["duration_s"] = round(time.time() - t0, 3)  # host-side duration of the transfer
     return result  # outcome
 
 
-def mqtt_publish(at, cfg, message: str) -> dict:
-    """Connect to the MQTT broker, publish one message, close the connection. Returns timings / result."""
+def mqtt_publish(at, cfg, message: str, before_close=None) -> dict:
+    """Connect to the MQTT broker, subscribe (downlink), publish one message, close. Returns timings / result.
+
+    before_close: optional callable run after the publish while the client is still connected and
+    subscribed (the downlink receive window for +MQTTMSG).
+    """
     n = cfg.mqtt_client_index  # Fibocom connection number (1..6)
     result = {"ok": False, "bytes": len(message.encode("utf-8")), "step": ""}  # result container
     t0 = time.time()  # start time
@@ -123,12 +137,22 @@ def mqtt_publish(at, cfg, message: str) -> dict:
         result["step"] = f"MQTTOPEN {resp.final} {match.group(0) if match else 'no +MQTTOPEN'}"  # failure reason
         at.send(f"AT+MQTTCLOSE={n}", timeout=5, quiet_error=True)  # clean up anyway
         return result  # stop here
+    if cfg.sub_topic():  # downlink topic configured: subscribe BEFORE publishing so an immediate answer is not missed
+        start = time.time()  # reference for the URC search
+        resp = at.send(f'AT+MQTTSUB={n},"{cfg.sub_topic()}",{cfg.mqtt_sub_qos}', timeout=5)  # SUBSCRIBE
+        match = at.wait_for(rf"^\+MQTTSUB:\s*{n},(\d)", timeout=cfg.mqtt_timeout_s, since=start) if resp.ok else None  # SUBACK result
+        result["subscribe_s"] = round(time.time() - start, 3)  # subscribe time
+        result["subscribed"] = bool(match and match.group(1) == "1")  # 1 = subscribed
+        if not result["subscribed"]:  # not fatal: the uplink is still measured
+            result["sub_step"] = f"MQTTSUB {resp.final} {match.group(0) if match else 'no +MQTTSUB'}"  # reason
     start = time.time()  # reference for the URC search
     resp = at.send(f'AT+MQTTPUB={n},"{cfg.mqtt_topic}",{cfg.mqtt_qos},{cfg.mqtt_retain},"{safe}"', timeout=5)  # PUBLISH
     match = at.wait_for(rf"^\+MQTTPUB:\s*{n},(\d)", timeout=cfg.mqtt_timeout_s, since=start) if resp.ok else None  # publish result (QoS 1: after PUBACK)
     result["publish_s"] = round(time.time() - start, 3)  # publish time
     result["ok"] = bool(match and match.group(1) == "1")  # 1 = published successfully
     result["step"] = "published" if result["ok"] else f"MQTTPUB {resp.final} {match.group(0) if match else 'no +MQTTPUB'}"  # outcome
+    if before_close is not None and (result["ok"] or result.get("subscribed")):  # downlink receive window
+        before_close()  # still connected: +MQTTMSG can arrive
     start = time.time()  # reference for the URC search
     at.send(f"AT+MQTTCLOSE={n}", timeout=5, quiet_error=True)  # DISCONNECT + TCP close
     at.wait_for(rf"^\+MQTTCLOSE:\s*{n},", timeout=10, since=start)  # wait for the close result (not critical)

@@ -159,6 +159,8 @@ class OptimPyConfig:
     udp_server_port: int = 5000  # PLACEHOLDER: UDP port of your server
     udp_payload_text: str = "OptimPy cycle {cycle}"  # text sent in each datagram ({cycle} is replaced by the cycle number)
     udp_socket_id: int = 1  # +MIPOPEN socket id (1..6)
+    # Downlink (server -> module): receive window kept open after every uplink, before the socket / MQTT close
+    downlink_wait_s: float = 5.0  # seconds to wait for a UDP reply (+MIPRUDP) or MQTT message (+MQTTMSG); 0 = no window
 
     # ---------------- MQTT (use case 2.4, Fibocom MTC MQTT AT manual V1.5) ----------------
     mqtt_broker: str = ""  # PLACEHOLDER: broker host name or IP (AT+MQTTOPEN <Remote IP/URL>)
@@ -168,6 +170,8 @@ class OptimPyConfig:
     mqtt_username: str = ""  # broker user name ("" = anonymous broker)
     mqtt_password: str = ""  # broker password
     mqtt_topic: str = "optimpy/test"  # topic the message is published to
+    mqtt_sub_topic: str = "{topic}/ack"  # downlink topic (AT+MQTTSUB), {topic} = mqtt_topic. Fibo Test Server publishes its ACK on <topic>/ack. "" = no subscription
+    mqtt_sub_qos: int = 1  # QoS requested for the subscription
     mqtt_qos: int = 1  # QoS 0 (at most once), 1 (at least once, broker PUBACK) or 2 (exactly once)
     mqtt_retain: int = 0  # retain flag: 0 = broker does not keep the message, 1 = keeps it
     mqtt_clean_session: int = 1  # clean session flag in AT+MQTTOPEN (1 = start clean every connection)
@@ -185,6 +189,10 @@ class OptimPyConfig:
     simulate: bool = False  # True = run with the built-in module + PPK2 simulator (no hardware needed)
 
     extra: dict = field(default_factory=dict)  # free space for future options without breaking old JSON files
+
+    def sub_topic(self) -> str:
+        """MQTT downlink topic with {topic} replaced by the publish topic ("" = no subscription)."""
+        return self.mqtt_sub_topic.replace("{topic}", self.mqtt_topic)  # e.g. "optimpy/test/ack"
 
     def missing_server(self) -> str:
         """Return an error text if the server needed by the selected use case is still a placeholder ('' = OK)."""

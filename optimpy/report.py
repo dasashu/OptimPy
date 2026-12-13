@@ -161,7 +161,7 @@ def write_csv(run_dir: str, results: list) -> None:
 
 
 # ---------------------------------------------------------------------------------- HTML
-def build_report(run_dir: str, cfg, results: list, config_summary: dict, at_client, started: float, uc_name: str) -> str:
+def build_report(run_dir: str, cfg, results: list, config_summary: dict, at_client, started: float, uc_name: str, downlink=None) -> str:
     """Write report.html in run_dir and return its path."""
     results = [r for r in results if r.measurement is not None]  # only cycles with measurements
     prefix = os.path.basename(os.path.normpath(run_dir))  # <usecase>_<datetime>, used in every file name
@@ -332,6 +332,21 @@ footer{{text-align:center;color:var(--ink3);font-size:12px;padding:20px 0 30px}}
                    f"<td class='net'>{net}<div class='notes'>{'<br>'.join(_esc(n) for n in r.notes)}</div></td></tr>")  # row
     out.append("</table><p class='muted'>Wake/boot, attach, data call and UDP / MQTT are host-side durations of the AT exchanges. "
                "Charge, energy, average and peak come from the PPK2 samples (100 kS/s). \"To floor\" = time from DTR low until the 1 s average is within 2x of the sleep floor.</p>")  # footnote
+
+    if downlink is not None:  # downlink section: everything the server sent, in arrival order
+        msgs = sorted(downlink.messages + downlink.events, key=lambda d: d["t"])  # data + indications
+        wait = cfg.downlink_wait_s  # receive window length
+        what = (f"subscribed topic <code>{_esc(cfg.sub_topic())}</code>" if cfg.use_case == "2.4" else f"UDP replies from {_esc(cfg.udp_server_ip)}:{cfg.udp_server_port}")  # source
+        out.append(f"<h2>Downlink messages (server to module)</h2><p class='muted'>Receive window {wait:g} s after each uplink, listening for {what}. "
+                   f"{len(downlink.messages)} message(s), {len(downlink.events)} other indication(s) received.</p>")  # intro
+        if msgs:  # something was received
+            out.append("<table><tr><th>Time</th><th>Cycle</th><th>Type</th><th>From</th><th>Size</th><th>Decoded text</th><th>Hex</th></tr>" + "".join(
+                f"<tr><td>{time.strftime('%H:%M:%S', time.localtime(d['t']))}</td><td class='n'>{d.get('cycle', '-')}</td><td>{_esc(d['kind'])}</td>"
+                f"<td>{_esc(d.get('source', ''))}</td><td class='n'>{d['bytes'] if 'bytes' in d else '-'}</td><td><b>{_esc(d['text'])}</b></td>"
+                f"<td><code>{_esc(d.get('hex', '')[:64])}{'...' if len(d.get('hex', '')) > 64 else ''}</code></td></tr>" for d in msgs) + "</table>")  # rows
+        else:  # nothing received
+            out.append("<p>No downlink received. A UDP reply only arrives while the socket is open and an MQTT message only while the client is subscribed; "
+                       "check that the server answers within the receive window (downlink_wait_s).</p>")  # hint
 
     if phase_rows:  # phase breakdown
         out.append(f"<h2>Where the energy goes (average per cycle{_esc(steady_note)})</h2><table><tr><th>Phase</th><th>Duration</th><th>Avg current</th><th>Peak</th><th>Charge</th><th>Share of cycle charge</th></tr>")  # header
