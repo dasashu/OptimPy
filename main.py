@@ -22,6 +22,7 @@ import time  # timestamps
 import webbrowser  # open the report at the end
 
 from optimpy import __version__  # application version
+from optimpy import ui  # console colours (Fibocom palette)
 
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))  # OptimPy project folder (logs are saved here, wherever VS Code starts)
 from optimpy.settings import OptimPyConfig, encode_rrc_release  # configuration object + GTRRCREL encoding
@@ -48,7 +49,7 @@ def parse_args():
 def main() -> int:
     """Run OptimPy. Returns the process exit code."""
     args = parse_args()  # read options
-    print(f"OptimPy {__version__} - cellular power profiling with Nordic PPK2")  # banner
+    print(ui.banner(__version__))  # coloured OptimPy banner (Fibocom blue)
     started = time.time()  # run start time
     stamp = time.strftime("%Y%m%d_%H%M%S")  # date-time of the run, used in every file / folder name
     os.makedirs(args.logs, exist_ok=True)  # create <project>/logs if needed
@@ -57,7 +58,7 @@ def main() -> int:
         cfg.simulate = True  # remember it in the saved config / report
 
     if args.config and cfg.missing_server():  # placeholder server in a config file
-        print("ERROR: " + cfg.missing_server() + " Then run again.")  # explain before touching hardware
+        print(ui.bad("ERROR: ") + cfg.missing_server() + " Then run again.")  # explain before touching hardware
         return 3  # exit code 3 = server not configured
 
     # ------------------------------------------------------------ Step 0: ports and power
@@ -95,7 +96,7 @@ def main() -> int:
         at.move_log(os.path.join(run_dir, f"{run_name}_at_log.txt"))  # AT log renamed to <usecase>_<datetime>_at_log.txt
         cfg.save(os.path.join(run_dir, f"{run_name}_config.json"))  # keep the settings with the results
         if cfg.missing_server():  # placeholder still set: data would go nowhere
-            print("ERROR: " + cfg.missing_server() + " (Step 1 question or the config JSON), then run again.")  # explain
+            print(ui.bad("ERROR: ") + cfg.missing_server() + " (Step 1 question or the config JSON), then run again.")  # explain
             return 3  # exit code 3 = server not configured
         if world is not None:  # simulator: same real RRC release delay as the module would use
             world.rrc_release_s = encode_rrc_release(cfg.module, cfg.rrc_release_s)[1]  # real seconds after encoding
@@ -138,7 +139,7 @@ def main() -> int:
         print(f"Run stopped early. AT log: {os.path.abspath(at.log_path)}")  # the log is still kept
         return 2  # no report without a use case
     path = build_report(run_dir, cfg, results, config_summary, at, started, uc.NAME if uc else "")  # HTML summary
-    print(f"\nReport: {os.path.abspath(path)}")  # where it is
+    print(ui.section("Report") + "  " + ui.ok(os.path.abspath(path)))  # where it is
     if not args.no_browser:  # open it
         webbrowser.open("file://" + os.path.abspath(path))  # default browser
     return 0 if results and all(r.ok for r in results) else 1  # exit code 0 only if every cycle passed

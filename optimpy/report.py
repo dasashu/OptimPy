@@ -227,28 +227,75 @@ def build_report(run_dir: str, cfg, results: list, config_summary: dict, at_clie
     out = []  # html pieces
     out.append(f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{_esc(title)}</title><style>
-:root{{--bg:#f9f9f9;--surface:#ffffff;--ink:#191919;--ink2:#666666;--line:#e4e4e4;--s1:#257de0;--s1l:#84b9f3;--band:#f1f1f1;--good:#0aac23;--crit:#dc3c3d;--warn:#fbb315}}
-@media (prefers-color-scheme: dark){{:root{{--bg:#0b0b0b;--surface:#191919;--ink:#efefef;--ink2:#9c9c9c;--line:#333;--s1:#338ced;--s1l:#1757ac;--band:#222}}}}
-body{{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink);margin:0;padding:24px;max-width:1100px;margin:auto}}
-h1{{font-size:24px;margin:0 0 4px}} h2{{font-size:18px;margin:32px 0 8px}} .muted{{color:var(--ink2)}}
-.tiles{{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin:16px 0}}
-.tile{{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:12px}} .tile .v{{font-size:22px;font-weight:600}} .tile .k{{font-size:12px;color:var(--ink2)}}
-table{{border-collapse:collapse;width:100%;background:var(--surface);font-size:13px}} th,td{{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}} th{{color:var(--ink2);font-weight:600}}
-td.n{{text-align:right;font-variant-numeric:tabular-nums}} .ok{{color:var(--good);font-weight:600}} .bad{{color:var(--crit);font-weight:600}}
-.banner{{background:var(--warn);color:#0b0b0b;padding:8px 12px;border-radius:6px;font-weight:600}}
-.chartbox{{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:8px;position:relative;margin-bottom:12px}}
-svg.chart{{width:100%;height:auto;font-size:11px}} .grid{{stroke:var(--line);stroke-width:1}} .tick,.bandlabel{{fill:var(--ink2)}} .band{{fill:var(--band)}}
+/* Fibocom colour scheme, sampled from the Fibocom logo and document cover:
+   logo blue #0098D8, line blue #0086CD, steel blue #81ABC6, mist #C5D6E2, ink grey #4D4D4D */
+:root{{--fb:#0098d8;--fb-line:#0086cd;--fb-deep:#0071b3;--fb-navy:#06233f;--fb-steel:#81abc6;--fb-mist:#c5d6e2;--fb-ice:#eef5fa;
+--bg:#f4f8fb;--surface:#ffffff;--ink:#1f2a33;--ink2:#4d4d4d;--ink3:#6b7a86;--line:#dbe6ee;
+--s1:var(--fb);--s1l:var(--fb-steel);--band:var(--fb-ice);--good:#0aa36a;--crit:#dc3c3d;--warn:#fbb315}}
+@media (prefers-color-scheme: dark){{:root{{--bg:#07131f;--surface:#0d2033;--ink:#e8f1f7;--ink2:#b5c7d4;--ink3:#8aa1b3;--line:#1d3a55;--band:#10283f;--fb-ice:#10283f;--s1l:#3f6f93}}}}
+*{{box-sizing:border-box}}
+body{{font-family:"Segoe UI",system-ui,-apple-system,Roboto,"Open Sans",sans-serif;background:var(--bg);color:var(--ink);margin:0}}
+.wrap{{max-width:1180px;margin:0 auto;padding:0 28px 40px}}
+.hero{{position:relative;color:#fff;background:radial-gradient(1200px 400px at 85% -20%,rgba(0,152,216,.55),transparent 60%),linear-gradient(120deg,var(--fb-navy) 0%,#0a3a63 45%,var(--fb-line) 100%);padding:34px 0 120px;overflow:hidden}}
+.hero .wrap{{position:relative;z-index:2}}
+.brand{{display:flex;align-items:center;gap:12px;font-weight:700;letter-spacing:.5px}}
+.brand .mark{{width:38px;height:38px;border-radius:10px;background:linear-gradient(135deg,#29b6f0,var(--fb));display:grid;place-items:center;box-shadow:0 6px 18px rgba(0,152,216,.45)}}
+.brand .name{{font-size:22px}} .brand .name b{{color:#7fd3f7}} .brand .tag{{font-size:12px;font-weight:500;opacity:.75;letter-spacing:2px;text-transform:uppercase;margin-left:6px}}
+.hero h1{{font-size:34px;font-weight:300;margin:22px 0 6px;letter-spacing:.3px}} .hero h1 b{{font-weight:700}}
+.hero .sub{{opacity:.85;font-size:14px;max-width:820px}}
+.chips{{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}}
+.chip{{background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.25);backdrop-filter:blur(4px);border-radius:999px;padding:5px 12px;font-size:12.5px}}
+.chip b{{color:#9fe0fb;font-weight:600}}
+.hero svg.waves{{position:absolute;left:0;bottom:-2px;width:100%;height:120px;z-index:1}}
+.simbadge{{display:inline-block;margin-top:14px;background:var(--warn);color:#0b0b0b;font-weight:700;font-size:12.5px;padding:6px 14px;border-radius:999px;box-shadow:0 4px 14px rgba(251,179,21,.4)}}
+section.card{{overflow-x:auto}} td.net{{min-width:210px;font-size:12px;color:var(--ink2)}} .notes{{margin-top:6px;color:var(--fb-deep);font-weight:600}}
+.banner{{background:var(--warn);color:#0b0b0b;padding:10px 14px;border-radius:10px;font-weight:600;margin:0 0 14px;box-shadow:0 4px 14px rgba(251,179,21,.35)}}
+.tiles{{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:14px;margin:-78px 0 10px;position:relative;z-index:3}}
+.tile{{background:var(--surface);border-radius:14px;padding:16px 16px 14px;box-shadow:0 10px 30px rgba(6,35,63,.12);border-top:4px solid var(--fb);transition:transform .15s}}
+.tile:hover{{transform:translateY(-3px)}}
+.tile .v{{font-size:26px;font-weight:700;color:var(--fb-deep);line-height:1.15}} .tile .k{{font-size:12px;color:var(--ink3);margin-top:6px}}
+.tile.hero-tile{{background:linear-gradient(135deg,var(--fb) 0%,var(--fb-deep) 100%);border-top-color:#7fd3f7}} .tile.hero-tile .v,.tile.hero-tile .k{{color:#fff}}
+@media (prefers-color-scheme: dark){{.tile .v{{color:#5cc6f2}}}}
+section.card{{background:var(--surface);border-radius:14px;padding:18px 20px;margin:18px 0;box-shadow:0 4px 18px rgba(6,35,63,.06);border:1px solid var(--line)}}
+h2{{font-size:17px;margin:0 0 12px;display:flex;align-items:center;gap:10px;color:var(--ink)}}
+h2:before{{content:"";width:6px;height:20px;border-radius:3px;background:linear-gradient(180deg,#29b6f0,var(--fb-deep))}}
+.muted{{color:var(--ink3);font-size:13px}}
+table{{border-collapse:separate;border-spacing:0;width:100%;font-size:13px}}
+th,td{{border-bottom:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}}
+th{{background:var(--fb-ice);color:var(--fb-deep);font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.4px}}
+@media (prefers-color-scheme: dark){{th{{color:#8fd4f3}}}}
+tr:first-child th:first-child{{border-top-left-radius:8px}} tr:first-child th:last-child{{border-top-right-radius:8px}}
+tbody tr:hover td,table tr:hover td{{background:rgba(0,152,216,.05)}}
+td.n{{text-align:right;font-variant-numeric:tabular-nums}}
+.ok,.bad{{font-weight:700;font-size:11.5px;letter-spacing:.5px}} .ok:before,.bad:before{{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:middle}}
+.ok{{color:var(--good)}} .ok:before{{background:var(--good)}} .bad{{color:var(--crit)}} .bad:before{{background:var(--crit)}}
+.share{{display:flex;align-items:center;gap:8px;justify-content:flex-end}} .share .bar{{height:8px;border-radius:4px;background:linear-gradient(90deg,#29b6f0,var(--fb-deep));min-width:2px}}
+.chartbox{{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:10px;position:relative;margin-bottom:12px}}
+svg.chart{{width:100%;height:auto;font-size:11px}} .grid{{stroke:var(--line);stroke-width:1}} .tick,.bandlabel{{fill:var(--ink3)}} .bandlabel{{font-weight:600;fill:var(--fb-deep)}} .band{{fill:var(--band)}}
 .avg{{fill:none;stroke:var(--s1);stroke-width:2;stroke-linejoin:round}} .peak{{fill:var(--s1l);opacity:.45}} .dtr{{fill:none;stroke:var(--ink2);stroke-width:2}}
-.evt{{stroke:var(--ink2);stroke-dasharray:2 3;stroke-width:1}} .cross{{stroke:var(--ink);stroke-width:1}}
-.tip{{position:absolute;pointer-events:none;background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-size:12px;display:none;box-shadow:0 2px 8px rgba(0,0,0,.15)}}
-.legend{{font-size:12px;color:var(--ink2);margin:4px 0 8px}} .sw{{display:inline-block;width:14px;height:10px;margin:0 4px 0 12px;vertical-align:middle}}
-details summary{{cursor:pointer;font-weight:600;margin:8px 0}} code{{font-size:12px}}
+.evt{{stroke:var(--fb-steel);stroke-dasharray:3 3;stroke-width:1}} .cross{{stroke:var(--fb-deep);stroke-width:1}}
+.tip{{position:absolute;pointer-events:none;background:var(--fb-navy);color:#fff;border-radius:8px;padding:7px 10px;font-size:12px;display:none;box-shadow:0 6px 18px rgba(6,35,63,.35)}}
+.legend{{font-size:12px;color:var(--ink3);margin:0 0 10px}} .sw{{display:inline-block;width:14px;height:10px;margin:0 4px 0 12px;vertical-align:middle;border-radius:2px}}
+details{{border-top:1px solid var(--line);padding-top:6px}} details summary{{cursor:pointer;font-weight:600;margin:8px 0;color:var(--fb-deep)}}
+code{{font-size:12px;background:var(--fb-ice);padding:1px 5px;border-radius:4px}} a{{color:var(--fb-deep)}}
+footer{{text-align:center;color:var(--ink3);font-size:12px;padding:20px 0 30px}} footer b{{color:var(--fb)}}
 </style></head><body>""")  # page head and style
-    if sim:  # simulated run
-        out.append("<p class='banner'>SIMULATED RUN - the values below come from the built-in simulator, not from a PPK2 measurement.</p>")  # warning
-    out.append(f"<h1>{_esc(title)}</h1><p class='muted'>{_esc(uc_name)} &middot; {_esc(USE_CASES.get(cfg.use_case, ''))}<br>"
-               f"Run started {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(started))}, report written {time.strftime('%Y-%m-%d %H:%M:%S')}"
-               f" &middot; PPK2 source {cfg.ppk2_source_mv} mV &middot; module port {_esc(cfg.module_port)} @115200</p>")  # header
+    mode_txt = " + ".join(x for x in ("PSM" if cfg.psm_enabled else "", "eDRX" if cfg.edrx_enabled else "") if x) or "none"  # low-power features
+    chips = [("Module", cfg.module), ("Use case", cfg.use_case), ("Cycles", len(results)), ("Low power", mode_txt),
+             ("Supply", f"{cfg.ppk2_source_mv / 1000:.2f} V"), ("Port", f"{cfg.module_port} @115200")]  # header chips
+    out.append("<header class='hero'><div class='wrap'>"
+               "<div class='brand'><div class='mark'><svg width='22' height='22' viewBox='0 0 24 24' fill='none' stroke='#fff' stroke-width='2.2' stroke-linecap='round'>"
+               "<path d='M3 13h3l2-6 4 12 3-9 2 3h4'/></svg></div><div class='name'>Optim<b>Py</b></div><div class='tag'>Power profiling</div></div>"
+               f"<h1><b>{_esc(cfg.module)}</b> &middot; use case {_esc(cfg.use_case)}</h1>"
+               f"<div class='sub'>{_esc(USE_CASES.get(cfg.use_case, uc_name))}<br>"
+               f"Run started {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(started))} &middot; report written {time.strftime('%Y-%m-%d %H:%M:%S')}</div>"
+               "<div class='chips'>" + "".join(f"<span class='chip'>{_esc(k)} <b>{_esc(v)}</b></span>" for k, v in chips) + "</div>"
+               + ("<div class='simbadge'>SIMULATED RUN &middot; values come from the built-in simulator, not from a PPK2 measurement</div>" if sim else "") + "</div>"
+               "<svg class='waves' viewBox='0 0 1440 120' preserveAspectRatio='none' aria-hidden='true'>"
+               "<path d='M0,58 C360,96 900,92 1440,22 L1440,120 L0,120 Z' fill='#81abc6' opacity='.55'/>"
+               "<path d='M0,86 C420,64 980,62 1440,92 L1440,120 L0,120 Z' fill='#c5d6e2' opacity='.8'/>"
+               "<path d='M0,40 C380,80 920,76 1440,6' fill='none' stroke='#29b6f0' stroke-width='2.5'/>"
+               "<path d='M0,104 C420,84 980,82 1440,112 L1440,120 L0,120 Z' fill='var(--bg)'/></svg></header><main class='wrap'>")  # hero header
     steady_note = " (cycles 2..N; cycle 1 includes the first network attach)" if steady is not results else ""  # explain averaging
     tiles = [  # (value, label)
         (f"{ok} / {len(results)}", "cycles with data sent (UDP / MQTT)"),
@@ -258,7 +305,8 @@ details summary{{cursor:pointer;font-weight:600;margin:8px 0}} code{{font-size:1
         (_fmt_ua(floor) if cfg.use_case != "2.1" else _fmt_ua(mean(off_ua)), "sleep floor (median, last 30 s)" if cfg.use_case != "2.1" else "current while off"),
         (_fmt_life(life_h), f"battery life at tested interval ({cfg.battery_mah:.0f} mAh)"),
     ]
-    out.append("<div class='tiles'>" + "".join(f"<div class='tile'><div class='v'>{_esc(v)}</div><div class='k'>{_esc(k)}</div></div>" for v, k in tiles) + "</div>")  # tiles
+    out.append("<div class='tiles'>" + "".join(f"<div class='tile{' hero-tile' if i == len(tiles) - 1 else ''}'><div class='v'>{_esc(v)}</div><div class='k'>{_esc(k)}</div></div>"
+                                              for i, (v, k) in enumerate(tiles)) + "</div>")  # tiles (battery life highlighted)
 
     if projections:  # battery projections
         out.append("<h2>Battery-life projection by reporting interval</h2><p class='muted'>Charge per transaction (wake, attach, data call, UDP / MQTT and the tail until the sleep floor is reached: "
@@ -268,7 +316,7 @@ details summary{{cursor:pointer;font-weight:600;margin:8px 0}} code{{font-size:1
             f"<tr><td>{_esc(l)}</td><td class='n'>{_fmt_ua(ua)}</td><td class='n'>{_fmt_life(hrs)}</td></tr>" for l, ua, hrs in projections) + "</table>")  # table
 
     out.append("<h2>Cycles</h2><table><tr><th>#</th><th>Result</th><th>Wake/boot</th><th>Attach</th><th>Data call</th><th>UDP / MQTT</th>"
-               "<th>Duration</th><th>Charge</th><th>Energy</th><th>Avg</th><th>Peak</th><th>Sleep floor</th><th>To floor</th><th>Network</th><th>Notes</th></tr>")  # header
+               "<th>Duration</th><th>Charge</th><th>Energy</th><th>Avg</th><th>Peak</th><th>Sleep floor</th><th>To floor</th><th>Network / notes</th></tr>")  # header
     for r in results:  # each cycle
         m = r.measurement  # PPK2 data
         t = r.timings  # host timings
@@ -281,7 +329,7 @@ details summary{{cursor:pointer;font-weight:600;margin:8px 0}} code{{font-size:1
                    f"<td class='n'>{t.get('udp_s', '-')} s</td><td class='n'>{m.duration_s:.1f} s</td><td class='n'>{m.charge_uah:.1f} uAh</td>"
                    f"<td class='n'>{m.energy_mj:.1f} mJ</td><td class='n'>{_fmt_ua(m.avg_ua)}</td><td class='n'>{_fmt_ua(m.max_ua)}</td>"
                    f"<td class='n'>{_fmt_ua(fl)}</td><td class='n'>{ttf if ttf is not None else '-'}{' s' if ttf is not None else ''}</td>"
-                   f"<td>{net}</td><td>{'<br>'.join(_esc(n) for n in r.notes)}</td></tr>")  # row
+                   f"<td class='net'>{net}<div class='notes'>{'<br>'.join(_esc(n) for n in r.notes)}</div></td></tr>")  # row
     out.append("</table><p class='muted'>Wake/boot, attach, data call and UDP / MQTT are host-side durations of the AT exchanges. "
                "Charge, energy, average and peak come from the PPK2 samples (100 kS/s). \"To floor\" = time from DTR low until the 1 s average is within 2x of the sleep floor.</p>")  # footnote
 
@@ -289,7 +337,7 @@ details summary{{cursor:pointer;font-weight:600;margin:8px 0}} code{{font-size:1
         out.append(f"<h2>Where the energy goes (average per cycle{_esc(steady_note)})</h2><table><tr><th>Phase</th><th>Duration</th><th>Avg current</th><th>Peak</th><th>Charge</th><th>Share of cycle charge</th></tr>")  # header
         for name, dur, cur, pk, q, share in phase_rows:  # each phase
             out.append(f"<tr><td>{_esc(name)}</td><td class='n'>{dur:.2f} s</td><td class='n'>{_fmt_ua(cur)}</td><td class='n'>{_fmt_ua(pk)}</td>"
-                       f"<td class='n'>{q:.2f} uAh</td><td class='n'>{share:.1f} %</td></tr>")  # row
+                       f"<td class='n'>{q:.2f} uAh</td><td class='n'><div class='share'><span class='bar' style='width:{max(share, 0.5) * 1.6:.0f}px'></span>{share:.1f} %</div></td></tr>")  # row with bar
         out.append("</table>")  # close
 
     out.append("<h2>Current traces</h2><div class='legend'><span class='sw' style='background:var(--s1)'></span>average current (10 ms bins)"
@@ -311,7 +359,7 @@ details summary{{cursor:pointer;font-weight:600;margin:8px 0}} code{{font-size:1
     out.append("".join(f"<tr><th>{_esc(k)}</th><td>{_esc(v)}</td></tr>" for k, v in rows) + "</table>")  # table
     settings = config_summary.get("settings", [])  # common settings shared by every use case
     if settings:  # table of the common settings
-        out.append("<h2>Common module settings (identical for use cases 2.1, 2.2 and 2.3)</h2><table><tr><th>Setting</th><th>Command accepted</th>"
+        out.append("<h2>Common module settings (identical for every use case)</h2><table><tr><th>Setting</th><th>Command accepted</th>"
                    "<th>Kept over power off</th><th>Read back</th><th>Notes</th></tr>" + "".join(
             f"<tr><td>{_esc(st.name)}</td><td><code>{_esc(st.applied or 'NOT ACCEPTED')}</code></td><td>{'yes (NV)' if st.persistent else 'no, re-sent after power-on'}</td>"
             f"<td><code>{_esc(st.readback)}</code></td><td>{'<br>'.join(_esc(n) for n in st.notes)}</td></tr>" for st in settings) + "</table>")  # rows
@@ -338,8 +386,12 @@ document.querySelectorAll('.chartbox').forEach(function(box){
     tip.style.display='block'; var px=e.clientX-box.getBoundingClientRect().left; tip.style.left=Math.min(px+12,box.clientWidth-150)+'px'; tip.style.top='12px';});
   svg.addEventListener('mouseleave',function(){tip.style.display='none';cross.setAttribute('visibility','hidden');});
 });
-</script></body></html>""")  # hover script (crosshair + tooltip)
+</script></main><footer><b>OptimPy</b> &middot; cellular IoT power profiling &middot; Fibocom MQ771 / LE270 &middot; Nordic PPK2</footer></body></html>""")  # hover script (crosshair + tooltip)
     path = os.path.join(run_dir, f"{prefix}_report.html")  # output file: <usecase>_<datetime>_report.html
     with open(path, "w", encoding="utf-8") as fh:  # write it
-        fh.write("\n".join(out))  # whole page
+        page = "\n".join(out)  # whole page
+        parts = page.split("<h2>")  # every <h2> starts a section
+        page = parts[0] + "".join(("</section>" if i else "") + "<section class='card'><h2>" + part for i, part in enumerate(parts[1:]))  # wrap sections in cards
+        page = page.replace("<script>\ndocument", "</section><script>\ndocument", 1)  # close the last card before the script
+        fh.write(page)  # write it
     return path  # path for the caller (opened in the browser)

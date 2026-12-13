@@ -5,6 +5,7 @@ Every question shows a default in [brackets]; pressing Enter keeps it.
 
 from __future__ import annotations  # modern type hints
 
+from . import ui  # console colours
 from .settings import OptimPyConfig, SUPPORTED_MODULES, USE_CASES, EDRX_CYCLE_S  # settings and tables
 
 
@@ -41,7 +42,7 @@ def list_serial_ports() -> list:
 
 def ask_step0(cfg: OptimPyConfig) -> None:
     """Step 0: choose the module COM port (opened at 115200) and the PPK2 port / voltage."""
-    print("\n=== Step 0 - Ports and power ===")  # section title
+    print(ui.section("Step 0 - Ports and power"))  # section title
     ports = list_serial_ports()  # available ports
     for dev, desc in ports:  # print them
         print(f"  {dev:<14} {desc}")  # one per line
@@ -66,7 +67,7 @@ def _ask_nibble(prompt: str, default: str) -> str:
 
 def ask_step1(cfg: OptimPyConfig) -> None:
     """Step 1: questions 1 to 5 plus the UDP server needed by every use case."""
-    print("\n=== Step 1 - Configuration (asked once) ===")  # section title
+    print(ui.section("Step 1 - Configuration (asked once)"))  # section title
     cfg.module = ask("1. Module name", cfg.module, choices=list(SUPPORTED_MODULES)).upper()  # question 1
     cfg.psm_enabled = ask_yes_no("2. PSM required?", cfg.psm_enabled)  # question 2
     if cfg.psm_enabled:  # show / allow editing the timers

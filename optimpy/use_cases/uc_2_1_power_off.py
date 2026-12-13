@@ -17,6 +17,7 @@ from __future__ import annotations  # modern type hints
 
 import time  # timing
 
+from .. import ui  # console colours
 from .base import RunContext, CycleResult, attach_and_send, interruptible_wait  # shared helpers
 from ..module_config import reapply_after_power_on  # re-send the non-NV common settings after power on
 
@@ -35,7 +36,7 @@ def run(ctx: RunContext) -> list:
     for cycle in range(1, cfg.cycles + 1):  # repeat the use case
         if ctx.stop.is_set():  # Ctrl+C
             break  # leave the loop
-        ctx.log(f"\n===== Use case 2.1 - cycle {cycle}/{cfg.cycles} =====")  # banner
+        ctx.log(ui.section(f"Use case 2.1 - cycle {cycle}/{cfg.cycles}"))  # banner (Fibocom blue)
         result = CycleResult(index=cycle)  # result container
         ppk.begin_cycle(cycle)  # start recording current for this cycle
         ppk.set_phase("boot")  # boot phase
@@ -52,7 +53,7 @@ def run(ctx: RunContext) -> list:
         time.sleep(cfg.off_record_s)  # record the off state in the cycle chart (common timing setting)
         result.measurement = ppk.end_cycle()  # stop recording
         results.append(result)  # store the result
-        ctx.log(f"[2.1] Cycle {cycle}: {'OK' if result.ok else 'FAILED'} - "
+        ctx.log(f"[2.1] Cycle {cycle}: {ui.ok('OK') if result.ok else ui.bad('FAILED')} - "
                 f"{result.measurement.charge_uah:.1f} uAh, {result.measurement.energy_mj:.1f} mJ")  # short summary
         if cycle < cfg.cycles:  # more cycles to go
             if not interruptible_wait(ctx, cfg.off_time_s, "Module off"):  # off time between cycles

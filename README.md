@@ -150,6 +150,21 @@ Every run gets its own folder named after the use case and the start date-time, 
 
 The AT log starts the moment the module port opens (Step 0), before the use case is chosen. Until then it is written as `logs/pending_<datetime>_at_log.txt`, and after Step 1 it is moved into the run folder under its final name with nothing lost. If a run is stopped before Step 1 ends, the `pending_` log stays in `logs/`. The `logs/` folder is excluded from git (`.gitignore`), so test data stays on your PC and is not pushed to GitHub.
 
+## 6a. Look and feel (Fibocom colours)
+
+The HTML report and the console use the colour combination of the Fibocom logo and document cover. The colours were sampled from the logo and cover of the Fibocom guides supplied with this project:
+
+| Role | Colour | Used for |
+|---|---|---|
+| Fibocom logo blue | `#0098D8` | current trace, tile numbers, accents, console banner |
+| Line blue | `#0086CD` / deep `#0071B3` | header gradient, links, small text on white (readable contrast) |
+| Steel blue | `#81ABC6` | peak band in the charts, header wave, console RX lines |
+| Mist | `#C5D6E2` / ice `#EEF5FA` | header wave, table headers, chart phase bands |
+| Ink grey | `#4D4D4D` | body text, DTR trace |
+| Navy (header background) | `#06233F` | report header gradient (navy to Fibocom blue) |
+
+The report has a navy-to-Fibocom-blue header with the wave shape from the Fibocom document cover, chips for module, use case, low-power mode, supply and port, raised KPI cards (battery life highlighted in blue), card sections, share-of-energy bars, and the current charts in Fibocom blue. It follows the browser's dark mode. The Fibocom logo itself is not embedded, only its colours. The console prints a coloured OptimPy banner, blue step and cycle titles, colour-coded AT traffic (TX blue, RX steel, URC sky blue, INFO amber) and green OK / red FAILED results. Set `NO_COLOR=1` to switch console colours off. The log files stay plain text.
+
 ## 7. Assumptions and points to check (please read)
 
 * **UDP server:** `udp_server_ip` defaults to the placeholder `0.0.0.0` with port 5000. Step 1 will not accept 0.0.0.0, and a run from a config file stops with exit code 3 until a real server is set. The simulator ignores this.
@@ -422,7 +437,8 @@ OptimPy/
     dtr_control.py             DTR wake / allow-sleep
     module_config.py           common_settings(): the ONE list of module settings + configuration / re-send
     network.py                 CEREG, MIPCALL, UDP helpers
-    report.py                  HTML report + CSV
+    report.py                  HTML report (Fibocom colours) + CSV
+    ui.py                      console colours (Fibocom palette)
     simulator.py               fake module (incl. MQTT answers) + fake PPK2 for --simulate
     use_cases/
       base.py                  shared context, results, attach_and_send

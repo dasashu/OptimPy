@@ -17,6 +17,8 @@ import threading  # reader thread + locks
 import time  # timestamps and timeouts
 from dataclasses import dataclass, field  # small result container
 
+from . import ui  # console colours
+
 FINAL_OK = ("OK",)  # final result code for success (3GPP TS 27.007 / V.250)
 FINAL_ERROR_PREFIXES = ("ERROR", "+CME ERROR", "+CMS ERROR")  # final result codes for failure
 
@@ -124,7 +126,7 @@ class ATClient:
                 self._log_fh.write(line + "\n")  # write the line
                 self._log_fh.flush()  # flush so the file is complete even after a crash
         if self.echo_console:  # console echo enabled
-            print(line)  # show it to the operator
+            print(ui.at_line(direction.strip(), line))  # show it to the operator, coloured by direction
 
     # ------------------------------------------------------------------ reader thread
     def _reader_loop(self) -> None:
