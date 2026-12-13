@@ -56,10 +56,9 @@ def main() -> int:
     if args.simulate:  # command line forces simulation
         cfg.simulate = True  # remember it in the saved config / report
 
-    if args.config and cfg.udp_server_ip in ("", "0.0.0.0") and not cfg.simulate:  # placeholder in a config file
-        print("ERROR: udp_server_ip in the config file is the placeholder 0.0.0.0. "
-              "Set udp_server_ip / udp_server_port to your UDP server and run again.")  # explain before touching hardware
-        return 3  # exit code 3 = UDP server not configured
+    if args.config and cfg.missing_server():  # placeholder server in a config file
+        print("ERROR: " + cfg.missing_server() + " Then run again.")  # explain before touching hardware
+        return 3  # exit code 3 = server not configured
 
     # ------------------------------------------------------------ Step 0: ports and power
     if not args.config:  # interactive mode
@@ -95,10 +94,9 @@ def main() -> int:
         os.makedirs(run_dir, exist_ok=True)  # create it
         at.move_log(os.path.join(run_dir, f"{run_name}_at_log.txt"))  # AT log renamed to <usecase>_<datetime>_at_log.txt
         cfg.save(os.path.join(run_dir, f"{run_name}_config.json"))  # keep the settings with the results
-        if cfg.udp_server_ip in ("", "0.0.0.0") and not cfg.simulate:  # placeholder still set: datagrams would go nowhere
-            print("ERROR: UDP server IP is the placeholder 0.0.0.0. Set udp_server_ip / udp_server_port "
-                  "(Step 1 question or the config JSON) to your UDP server and run again.")  # explain
-            return 3  # exit code 3 = UDP server not configured
+        if cfg.missing_server():  # placeholder still set: data would go nowhere
+            print("ERROR: " + cfg.missing_server() + " (Step 1 question or the config JSON), then run again.")  # explain
+            return 3  # exit code 3 = server not configured
         if world is not None:  # simulator: same real RRC release delay as the module would use
             world.rrc_release_s = encode_rrc_release(cfg.module, cfg.rrc_release_s)[1]  # real seconds after encoding
         print("\nWaiting for the module to answer AT ...")  # progress

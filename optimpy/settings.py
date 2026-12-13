@@ -22,6 +22,7 @@ USE_CASES = {  # predefined use cases the user picks from in Step 1, question 5
     "2.1": "Power On -> UDP data -> Power Off (PPK2 cuts the module supply)",  # use case 2.1
     "2.2": "Power On -> UDP data -> PSM, wake by DTR after the wait time",  # use case 2.2
     "2.3": "Power On -> UDP data -> eDRX, wake by DTR after the wait time",  # use case 2.3
+    "2.4": "Power On -> MQTT connect + publish + close -> PSM / eDRX sleep (common settings), wake by DTR",  # use case 2.4
 }
 
 # T3412 / Periodic-TAU unit table (bits 8..6 of the GPRS Timer 3 IE, 3GPP TS 24.008 10.5.7.4a,
@@ -105,7 +106,7 @@ class OptimPyConfig:
     """All settings gathered in Step 0 and Step 1 - ONE object shared by every use case.
 
     Module AT settings, RAI, PSM / eDRX timers, UDP server, payload and timeouts are defined here once
-    and used identically by use cases 2.1, 2.2 and 2.3 (README section 8.2 "Common settings").
+    and used identically by use cases 2.1, 2.2, 2.3 and 2.4 (README section 8.2 "Common settings").
     """
 
     # ---------------- Step 0: ports and PPK2 power supply ----------------
@@ -118,7 +119,7 @@ class OptimPyConfig:
     psm_enabled: bool = False  # question 2: PSM required (yes / no)
     edrx_enabled: bool = False  # question 3: eDRX required (yes / no)
     cycles: int = 3  # question 4: how many times the selected use case is repeated
-    use_case: str = "2.1"  # question 5: selected use case ("2.1", "2.2" or "2.3")
+    use_case: str = "2.1"  # question 5: selected use case ("2.1", "2.2", "2.3" or "2.4")
 
     # ---------------- Step 1, item 6: generic AT start-up values ----------------
     apn: str = ""  # APN written with AT+CGDCONT=1,"IP","<apn>" ("" = network provided APN)
@@ -142,12 +143,12 @@ class OptimPyConfig:
     lpm_dtr_mode: str = "2,1"  # AT+GTLPMMODE=2,1 -> DTR pin controls UART sleep: DTR low = sleep, DTR high = awake
 
     # ---------------- Use case timing ----------------
-    sleep_wait_s: float = 240.0  # use cases 2.2 / 2.3: time the module stays in PSM / eDRX before DTR wakes it (4 min)
+    sleep_wait_s: float = 240.0  # use cases 2.2 / 2.3 / 2.4: time the module stays in PSM / eDRX before DTR wakes it (4 min)
     off_time_s: float = 10.0  # use case 2.1: time the module stays powered off between two cycles
     boot_timeout_s: float = 30.0  # max time to wait for the module to answer "AT" after power on
     attach_timeout_s: float = 180.0  # max time to wait for +CEREG stat 1 (home) or 5 (roaming)
     wake_settle_s: float = 0.5  # delay after DTR goes high before the first AT command (Fibocom sleep guide 3.1.1)
-    wake_timeout_s: float = 10.0  # max time for "AT" -> OK after a DTR wake-up (2.2 / 2.3)
+    wake_timeout_s: float = 10.0  # max time for "AT" -> OK after a DTR wake-up (2.2 / 2.3 / 2.4)
     cereg_poll_s: float = 2.0  # interval between two AT+CEREG? polls while waiting for registration
     data_call_timeout_s: float = 60.0  # max time to wait for "+MIPCALL: <ip>" after AT+MIPCALL=1
     socket_timeout_s: float = 15.0  # max time to wait for "+MIPOPEN: <id>,1" after AT+MIPOPEN
@@ -159,6 +160,21 @@ class OptimPyConfig:
     udp_payload_text: str = "OptimPy cycle {cycle}"  # text sent in each datagram ({cycle} is replaced by the cycle number)
     udp_socket_id: int = 1  # +MIPOPEN socket id (1..6)
 
+    # ---------------- MQTT (use case 2.4, Fibocom MTC MQTT AT manual V1.5) ----------------
+    mqtt_broker: str = ""  # PLACEHOLDER: broker host name or IP (AT+MQTTOPEN <Remote IP/URL>)
+    mqtt_port: int = 1883  # broker port, 1883 = plain MQTT (no TLS)
+    mqtt_client_index: int = 1  # Fibocom <Client id>: connection number 1..6
+    mqtt_client_id: str = "OptimPy"  # MQTT ClientID string sent to the broker (AT+MQTTUSER <ClientIDStr>)
+    mqtt_username: str = ""  # broker user name ("" = anonymous broker)
+    mqtt_password: str = ""  # broker password
+    mqtt_topic: str = "optimpy/test"  # topic the message is published to
+    mqtt_qos: int = 1  # QoS 0 (at most once), 1 (at least once, broker PUBACK) or 2 (exactly once)
+    mqtt_retain: int = 0  # retain flag: 0 = broker does not keep the message, 1 = keeps it
+    mqtt_clean_session: int = 1  # clean session flag in AT+MQTTOPEN (1 = start clean every connection)
+    mqtt_keepalive_s: int = 60  # MQTT keep-alive in seconds (1..300 on Fibocom modules)
+    mqtt_payload_text: str = "OptimPy MQTT cycle {cycle}"  # message text ({cycle} = cycle number), max 1024 bytes
+    mqtt_timeout_s: float = 30.0  # max time to wait for +MQTTOPEN / +MQTTPUB / +MQTTCLOSE results
+
     # ---------------- DTR control ----------------
     dtr_backend: str = "uart_dtr"  # "uart_dtr" = USB-UART DTR line of the module COM port, "manual" = operator toggles it
     dtr_inverted_by_board: bool = False  # False: pyserial dtr=True drives the TTL pin LOW (standard USB-UART behaviour)
@@ -169,6 +185,16 @@ class OptimPyConfig:
     simulate: bool = False  # True = run with the built-in module + PPK2 simulator (no hardware needed)
 
     extra: dict = field(default_factory=dict)  # free space for future options without breaking old JSON files
+
+    def missing_server(self) -> str:
+        """Return an error text if the server needed by the selected use case is still a placeholder ('' = OK)."""
+        if self.simulate:  # the simulator does not need a real server
+            return ""  # nothing missing
+        if self.use_case == "2.4":  # MQTT use case
+            return "" if self.mqtt_broker else "mqtt_broker is empty. Set mqtt_broker / mqtt_port to your MQTT broker."  # broker needed
+        if self.udp_server_ip in ("", "0.0.0.0"):  # UDP use cases
+            return "udp_server_ip is the placeholder 0.0.0.0. Set udp_server_ip / udp_server_port to your UDP server."  # server needed
+        return ""  # nothing missing
 
     def save(self, path: str) -> None:
         """Write the configuration to a JSON file."""

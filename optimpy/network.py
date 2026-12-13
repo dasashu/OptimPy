@@ -8,6 +8,11 @@ AT sequence used (Fibocom MTC TCP/UDP application guide V1.4 + TCP/UDP AT manual
     AT+MIPSEND=<id>,"<hex data>"      -> "+MIPSEND: <id>,0,<free>" OK  (data stored in the socket buffer)
     AT+MIPPUSH=<id>,"<ip>",<port>     -> "+MIPPUSH: <id>,0" OK         (datagram handed to the stack)
     AT+MIPCLOSE=<id>                  -> OK, then "+MIPCLOSE: <id>,0"
+MQTT (Fibocom MTC MQTT application guide V1.3 section 3.1 + MQTT AT manual V1.5):
+    AT+MQTTUSER=<n>,"<user>","<password>","<ClientID>"   -> OK         (credentials, before every open)
+    AT+MQTTOPEN=<n>,"<broker>",<port>,<clean>,<keepalive> -> OK, then URC "+MQTTOPEN: <n>,1"  (1 = connected)
+    AT+MQTTPUB=<n>,"<topic>",<qos>,<retain>,"<message>"   -> OK, then URC "+MQTTPUB: <n>,1"   (1 = published)
+    AT+MQTTCLOSE=<n>                                      -> OK, then URC "+MQTTCLOSE: <n>,1" (1 = closed)
 Note: for MQ771 AT+MIPCALL only supports <operation>[,<cid>] - the APN comes from AT+CGDCONT.
 """
 
@@ -97,4 +102,35 @@ def udp_send(at, socket_id: int, server_ip: str, server_port: int, payload: byte
         result["step"] = "sent" if result["ok"] else f"MIPPUSH {resp.final} {line or ''}"  # outcome
     at.send(f"AT+MIPCLOSE={socket_id}", timeout=5, quiet_error=True)  # close the socket (frees it for the next cycle)
     result["duration_s"] = round(time.time() - t0, 3)  # host-side duration of the transfer
+    return result  # outcome
+
+
+def mqtt_publish(at, cfg, message: str) -> dict:
+    """Connect to the MQTT broker, publish one message, close the connection. Returns timings / result."""
+    n = cfg.mqtt_client_index  # Fibocom connection number (1..6)
+    result = {"ok": False, "bytes": len(message.encode("utf-8")), "step": ""}  # result container
+    t0 = time.time()  # start time
+    safe = message.replace('"', "'")  # a double quote would end the AT string parameter
+    resp = at.send(f'AT+MQTTUSER={n},"{cfg.mqtt_username}","{cfg.mqtt_password}","{cfg.mqtt_client_id}"', timeout=5)  # credentials + ClientID
+    if not resp.ok:  # refused
+        result["step"] = f"MQTTUSER {resp.final}"  # failure reason
+        return result  # stop here
+    start = time.time()  # reference for the URC search
+    resp = at.send(f'AT+MQTTOPEN={n},"{cfg.mqtt_broker}",{cfg.mqtt_port},{cfg.mqtt_clean_session},{cfg.mqtt_keepalive_s}', timeout=5)  # TCP + MQTT CONNECT
+    match = at.wait_for(rf"^\+MQTTOPEN:\s*{n},(\d)", timeout=cfg.mqtt_timeout_s, since=start) if resp.ok else None  # wait for the CONNACK result
+    result["connect_s"] = round(time.time() - start, 3)  # connection time (TCP handshake + CONNECT/CONNACK)
+    if not match or match.group(1) != "1":  # not connected
+        result["step"] = f"MQTTOPEN {resp.final} {match.group(0) if match else 'no +MQTTOPEN'}"  # failure reason
+        at.send(f"AT+MQTTCLOSE={n}", timeout=5, quiet_error=True)  # clean up anyway
+        return result  # stop here
+    start = time.time()  # reference for the URC search
+    resp = at.send(f'AT+MQTTPUB={n},"{cfg.mqtt_topic}",{cfg.mqtt_qos},{cfg.mqtt_retain},"{safe}"', timeout=5)  # PUBLISH
+    match = at.wait_for(rf"^\+MQTTPUB:\s*{n},(\d)", timeout=cfg.mqtt_timeout_s, since=start) if resp.ok else None  # publish result (QoS 1: after PUBACK)
+    result["publish_s"] = round(time.time() - start, 3)  # publish time
+    result["ok"] = bool(match and match.group(1) == "1")  # 1 = published successfully
+    result["step"] = "published" if result["ok"] else f"MQTTPUB {resp.final} {match.group(0) if match else 'no +MQTTPUB'}"  # outcome
+    start = time.time()  # reference for the URC search
+    at.send(f"AT+MQTTCLOSE={n}", timeout=5, quiet_error=True)  # DISCONNECT + TCP close
+    at.wait_for(rf"^\+MQTTCLOSE:\s*{n},", timeout=10, since=start)  # wait for the close result (not critical)
+    result["duration_s"] = round(time.time() - t0, 3)  # whole MQTT transaction
     return result  # outcome

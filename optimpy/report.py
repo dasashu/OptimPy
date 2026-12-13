@@ -167,7 +167,7 @@ def build_report(run_dir: str, cfg, results: list, config_summary: dict, at_clie
     prefix = os.path.basename(os.path.normpath(run_dir))  # <usecase>_<datetime>, used in every file name
     write_csv(run_dir, results)  # CSV exports next to the report
     ok = sum(1 for r in results if r.ok)  # cycles passed
-    steady = results[1:] if (len(results) > 1 and cfg.use_case in ("2.2", "2.3")) else results  # cycle 1 includes the first attach
+    steady = results[1:] if (len(results) > 1 and cfg.use_case in ("2.2", "2.3", "2.4")) else results  # cycle 1 includes the first attach
     charge = [r.measurement.charge_uah for r in steady]  # charge per cycle
     energy = [r.measurement.energy_mj for r in steady]  # energy per cycle
     floors = [f for f in (r.measurement.floor_ua("sleep") for r in steady) if f is not None]  # sleep floors
@@ -188,7 +188,7 @@ def build_report(run_dir: str, cfg, results: list, config_summary: dict, at_clie
         active.append((q_act, s_act))  # (uAh, s)
     act_uah = mean([a[0] for a in active])  # mean active charge
     act_s = mean([a[1] for a in active])  # mean active duration
-    base_ua = floor if cfg.use_case in ("2.2", "2.3") else (mean(off_ua) or 0.0)  # current between transactions
+    base_ua = floor if cfg.use_case in ("2.2", "2.3", "2.4") else (mean(off_ua) or 0.0)  # current between transactions
     if cfg.use_case == "2.1":  # power-off case: add the boot/attach of every cycle, nothing between
         period_s = (mean([r.measurement.duration_s for r in steady]) or 0) + cfg.off_time_s  # cycle period as tested
     else:  # PSM / eDRX
@@ -251,7 +251,7 @@ details summary{{cursor:pointer;font-weight:600;margin:8px 0}} code{{font-size:1
                f" &middot; PPK2 source {cfg.ppk2_source_mv} mV &middot; module port {_esc(cfg.module_port)} @115200</p>")  # header
     steady_note = " (cycles 2..N; cycle 1 includes the first network attach)" if steady is not results else ""  # explain averaging
     tiles = [  # (value, label)
-        (f"{ok} / {len(results)}", "cycles with UDP sent"),
+        (f"{ok} / {len(results)}", "cycles with data sent (UDP / MQTT)"),
         (f"{avg_charge:.1f} uAh" if avg_charge is not None else "-", "charge per cycle" + steady_note),
         (f"{avg_energy:.1f} mJ" if avg_energy is not None else "-", "energy per cycle"),
         (f"{act_s:.1f} s" if act_s is not None else "-", "active time per cycle (until sleep floor)"),
@@ -261,13 +261,13 @@ details summary{{cursor:pointer;font-weight:600;margin:8px 0}} code{{font-size:1
     out.append("<div class='tiles'>" + "".join(f"<div class='tile'><div class='v'>{_esc(v)}</div><div class='k'>{_esc(k)}</div></div>" for v, k in tiles) + "</div>")  # tiles
 
     if projections:  # battery projections
-        out.append("<h2>Battery-life projection by reporting interval</h2><p class='muted'>Charge per transaction (wake, attach, data call, UDP and the tail until the sleep floor is reached: "
+        out.append("<h2>Battery-life projection by reporting interval</h2><p class='muted'>Charge per transaction (wake, attach, data call, UDP / MQTT and the tail until the sleep floor is reached: "
                    f"{act_uah:.1f} uAh over {act_s:.1f} s) + {_fmt_ua(base_ua)} for the rest of the interval, {cfg.battery_mah:.0f} mAh battery. "
                    "Estimate only: ignores battery self-discharge, temperature, periodic TAU and network-dependent paging changes.</p>")  # explanation
         out.append("<table><tr><th>Report</th><th>Average current</th><th>Estimated battery life</th></tr>" + "".join(
             f"<tr><td>{_esc(l)}</td><td class='n'>{_fmt_ua(ua)}</td><td class='n'>{_fmt_life(hrs)}</td></tr>" for l, ua, hrs in projections) + "</table>")  # table
 
-    out.append("<h2>Cycles</h2><table><tr><th>#</th><th>Result</th><th>Wake/boot</th><th>Attach</th><th>Data call</th><th>UDP</th>"
+    out.append("<h2>Cycles</h2><table><tr><th>#</th><th>Result</th><th>Wake/boot</th><th>Attach</th><th>Data call</th><th>UDP / MQTT</th>"
                "<th>Duration</th><th>Charge</th><th>Energy</th><th>Avg</th><th>Peak</th><th>Sleep floor</th><th>To floor</th><th>Network</th><th>Notes</th></tr>")  # header
     for r in results:  # each cycle
         m = r.measurement  # PPK2 data
@@ -282,7 +282,7 @@ details summary{{cursor:pointer;font-weight:600;margin:8px 0}} code{{font-size:1
                    f"<td class='n'>{m.energy_mj:.1f} mJ</td><td class='n'>{_fmt_ua(m.avg_ua)}</td><td class='n'>{_fmt_ua(m.max_ua)}</td>"
                    f"<td class='n'>{_fmt_ua(fl)}</td><td class='n'>{ttf if ttf is not None else '-'}{' s' if ttf is not None else ''}</td>"
                    f"<td>{net}</td><td>{'<br>'.join(_esc(n) for n in r.notes)}</td></tr>")  # row
-    out.append("</table><p class='muted'>Wake/boot, attach, data call and UDP are host-side durations of the AT exchanges. "
+    out.append("</table><p class='muted'>Wake/boot, attach, data call and UDP / MQTT are host-side durations of the AT exchanges. "
                "Charge, energy, average and peak come from the PPK2 samples (100 kS/s). \"To floor\" = time from DTR low until the 1 s average is within 2x of the sleep floor.</p>")  # footnote
 
     if phase_rows:  # phase breakdown
@@ -303,8 +303,9 @@ details summary{{cursor:pointer;font-weight:600;margin:8px 0}} code{{font-size:1
 
     out.append("<h2>Configuration</h2><table>")  # configuration table
     rows = [("Module", cfg.module), ("Use case", cfg.use_case), ("Cycles requested", cfg.cycles), ("PSM", "yes" if cfg.psm_enabled else "no"),
-            ("eDRX", "yes" if cfg.edrx_enabled else "no"), ("APN", cfg.apn or "(network provided)"), ("UDP server", f"{cfg.udp_server_ip}:{cfg.udp_server_port}"),
-            ("Sleep wait (2.2 / 2.3)", f"{cfg.sleep_wait_s:.0f} s"), ("Off time (2.1)", f"{cfg.off_time_s:.0f} s"),
+            ("eDRX", "yes" if cfg.edrx_enabled else "no"), ("APN", cfg.apn or "(network provided)"), ("UDP server" if cfg.use_case != "2.4" else "MQTT broker",
+             f"{cfg.udp_server_ip}:{cfg.udp_server_port}" if cfg.use_case != "2.4" else f"{cfg.mqtt_broker}:{cfg.mqtt_port}, topic {cfg.mqtt_topic}, QoS {cfg.mqtt_qos}, ClientID {cfg.mqtt_client_id}"),
+            ("Sleep wait (2.2 / 2.3 / 2.4)", f"{cfg.sleep_wait_s:.0f} s"), ("Off time (2.1)", f"{cfg.off_time_s:.0f} s"),
             ("DTR control", f"{cfg.dtr_backend}, board inversion {cfg.dtr_inverted_by_board}"),
             ("RAI / fast RRC release", f"{cfg.rrc_release_s:g} s (same real delay on MQ771 and LE270)")] + list(cfg.describe_timers().items())  # rows
     out.append("".join(f"<tr><th>{_esc(k)}</th><td>{_esc(v)}</td></tr>" for k, v in rows) + "</table>")  # table

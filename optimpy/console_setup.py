@@ -86,15 +86,32 @@ def ask_step1(cfg: OptimPyConfig) -> None:
     for key, text in USE_CASES.items():  # list the use cases
         print(f"   {key}  {text}")  # one per line
     cfg.use_case = ask("5. Which use case", cfg.use_case, choices=list(USE_CASES))  # question 5
-    if cfg.use_case in ("2.2", "2.3"):  # sleep use cases
+    if cfg.use_case in ("2.2", "2.3", "2.4"):  # sleep use cases
         cfg.sleep_wait_s = ask("   Sleep time before DTR wake-up (s)", cfg.sleep_wait_s, cast=float)  # 240 s default
     else:  # power-off use case
         cfg.off_time_s = ask("   Power-off time between cycles (s)", cfg.off_time_s, cast=float)  # off time
     cfg.rrc_release_s = ask("RAI / fast RRC release after the last packet, seconds (same on every module)", cfg.rrc_release_s, cast=float)  # GTRRCREL in seconds
     cfg.apn = ask('APN for AT+CGDCONT=1,"IP","<apn>" (Enter = empty, network provided)', cfg.apn or "")  # APN
-    cfg.udp_server_ip = ask("UDP server IP address", cfg.udp_server_ip)  # UDP server
-    while cfg.udp_server_ip in ("", "0.0.0.0") and not cfg.simulate:  # the placeholder cannot receive data
-        print("  Enter the real IP address of your UDP server (0.0.0.0 is only a placeholder).")  # help text
-        cfg.udp_server_ip = ask("UDP server IP address", "")  # ask again
-    cfg.udp_server_port = ask("UDP server port", cfg.udp_server_port, cast=int)  # UDP port
-    cfg.udp_payload_text = ask("UDP payload text ({cycle} = cycle number)", cfg.udp_payload_text)  # datagram content
+    if cfg.use_case == "2.4":  # MQTT use case: broker settings
+        ask_mqtt(cfg)  # broker, credentials, topic, QoS, payload
+    else:  # UDP use cases
+        cfg.udp_server_ip = ask("UDP server IP address", cfg.udp_server_ip)  # UDP server
+        while cfg.udp_server_ip in ("", "0.0.0.0") and not cfg.simulate:  # the placeholder cannot receive data
+            print("  Enter the real IP address of your UDP server (0.0.0.0 is only a placeholder).")  # help text
+            cfg.udp_server_ip = ask("UDP server IP address", "")  # ask again
+        cfg.udp_server_port = ask("UDP server port", cfg.udp_server_port, cast=int)  # UDP port
+        cfg.udp_payload_text = ask("UDP payload text ({cycle} = cycle number)", cfg.udp_payload_text)  # datagram content
+
+
+def ask_mqtt(cfg: OptimPyConfig) -> None:
+    """Questions for use case 2.4 (MQTT broker and message)."""
+    cfg.mqtt_broker = ask("MQTT broker host name or IP", cfg.mqtt_broker or ("test.broker.example" if cfg.simulate else None))  # broker
+    while not cfg.mqtt_broker:  # a broker is mandatory
+        cfg.mqtt_broker = ask("MQTT broker host name or IP (required)", None)  # ask again
+    cfg.mqtt_port = ask("MQTT broker port (1883 = plain MQTT)", cfg.mqtt_port, cast=int)  # port
+    cfg.mqtt_client_id = ask("MQTT ClientID", cfg.mqtt_client_id)  # client id string
+    cfg.mqtt_username = ask("MQTT user name (Enter = none)", cfg.mqtt_username or "")  # user
+    cfg.mqtt_password = ask("MQTT password (Enter = none)", cfg.mqtt_password or "")  # password (stored in the run config JSON)
+    cfg.mqtt_topic = ask("MQTT topic", cfg.mqtt_topic)  # topic
+    cfg.mqtt_qos = ask("MQTT QoS", cfg.mqtt_qos, choices=["0", "1", "2"], cast=int)  # QoS
+    cfg.mqtt_payload_text = ask("MQTT message text ({cycle} = cycle number)", cfg.mqtt_payload_text)  # message

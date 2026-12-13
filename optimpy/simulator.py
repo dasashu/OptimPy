@@ -28,6 +28,7 @@ class SimWorld:
         self.idle_since = 0.0  # time when RRC was released
         self.dtr_pin_high = True  # module DTR pin level
         self.psm = False  # CPSMS mode (stored in NV, survives power off)
+        self.psm_bits = ("00000011", "01011111")  # (T3324, T3412) granted by the simulated network = the requested values
         self.edrx = False  # CEDRXS mode (stored in NV, survives power off)
         self.t3324_s = 6.0  # active time for the simulation
         self.edrx_cycle_s = 81.92  # eDRX cycle (Cat-M default from the configuration)
@@ -167,16 +168,19 @@ class FakeModuleSerial:
             w.registered_at = time.time() + 5.0  # registration in 5 s
             w.touch()  # radio busy
             self._emit("OK", 0.3)  # answer
-            self._emit('+CEREG: 1,"1A2B","01ABCDEF",7,,,"00000011","01011111"' if w.psm else '+CEREG: 1,"1A2B","01ABCDEF",7', 5.0)  # URC on registration
+            self._emit(f'+CEREG: 1,"1A2B","01ABCDEF",7,,,"{w.psm_bits[0]}","{w.psm_bits[1]}"' if w.psm else '+CEREG: 1,"1A2B","01ABCDEF",7', 5.0)  # URC on registration
         elif up.startswith("AT+CPSMS="):  # PSM setting
             w.psm = up.split("=")[1].startswith("1")  # mode 1 = on
+            bits = re.findall(r'"([01]{8})"', cmd)  # requested "<T3412>","<T3324>"
+            if len(bits) == 2:  # both timers given
+                w.psm_bits = (bits[1], bits[0])  # the simulated network grants exactly what was requested
             self._emit("OK")  # accepted
         elif up.startswith("AT+CEDRXS="):  # eDRX setting
             w.edrx = up.split("=")[1].startswith(("1", "2"))  # mode 1/2 = on
             self._emit("OK")  # accepted (4-parameter form accepted by the simulator)
         elif up == "AT+CEREG?":  # registration status
             stat = 1 if w.registered() else 2  # 1 = registered, 2 = searching
-            timers = ',,,"00000011","01011111"' if (w.psm and stat == 1) else ""  # granted PSM timers
+            timers = f',,,"{w.psm_bits[0]}","{w.psm_bits[1]}"' if (w.psm and stat == 1) else ""  # granted PSM timers
             self._emit(f'+CEREG: 4,{stat},"1A2B","01ABCDEF",7{timers}')  # answer line
             self._emit("OK", 0.03)  # final result
             if stat == 1:  # registered: a query in PSM / idle triggers a service request in this model
@@ -207,6 +211,28 @@ class FakeModuleSerial:
             sid = re.match(r"AT\+MIPCLOSE=(\d+)", up).group(1)  # socket id
             self._emit("OK")  # accepted
             self._emit(f"+MIPCLOSE: {sid},0", 0.1)  # closed
+        elif up.startswith("AT+MQTTUSER="):  # MQTT credentials
+            self._emit("OK")  # accepted
+        elif up.startswith("AT+MQTTOPEN="):  # MQTT connect: TCP handshake + CONNECT / CONNACK
+            n = re.match(r"AT\+MQTTOPEN=(\d+)", up).group(1)  # client number
+            w.tx_until = time.time() + 0.25  # uplink for TCP SYN + CONNECT
+            w.touch()  # radio activity
+            self._emit("OK")  # accepted
+            self._emit(f"+MQTTOPEN: {n},1", 0.9)  # connected after ~0.9 s (round trips to the broker)
+            w.last_activity = time.time() + 0.9  # radio busy until CONNACK
+        elif up.startswith("AT+MQTTPUB="):  # MQTT publish
+            n = re.match(r"AT\+MQTTPUB=(\d+)", up).group(1)  # client number
+            w.tx_until = time.time() + 0.3  # uplink PUBLISH
+            w.touch()  # radio activity
+            self._emit("OK")  # accepted
+            self._emit(f"+MQTTPUB: {n},1", 0.4)  # published (QoS 1: after PUBACK)
+            w.last_activity = time.time() + 0.4  # radio busy until PUBACK
+        elif up.startswith("AT+MQTTCLOSE="):  # MQTT disconnect
+            n = re.match(r"AT\+MQTTCLOSE=(\d+)", up).group(1)  # client number
+            w.touch()  # radio activity (DISCONNECT + TCP FIN)
+            self._emit("OK")  # accepted
+            self._emit(f"+MQTTCLOSE: {n},1", 0.3)  # closed
+            w.last_activity = time.time() + 0.3  # radio busy until the close completes
         elif up == "AT+CEDRXRDP":  # eDRX dynamic parameters
             self._emit('+CEDRXRDP: 4,"0101","0101","0000"' if w.edrx else "+CEDRXRDP: 0")  # answer
             self._emit("OK", 0.03)  # final result
