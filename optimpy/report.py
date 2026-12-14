@@ -248,7 +248,7 @@ body{{font-family:"Segoe UI",system-ui,-apple-system,Roboto,"Open Sans",sans-ser
 .chip b{{color:#9fe0fb;font-weight:600}}
 .hero svg.waves{{position:absolute;left:0;bottom:-2px;width:100%;height:120px;z-index:1}}
 .simbadge{{display:inline-block;margin-top:14px;background:var(--warn);color:#0b0b0b;font-weight:700;font-size:12.5px;padding:6px 14px;border-radius:999px;box-shadow:0 4px 14px rgba(251,179,21,.4)}}
-section.card{{overflow-x:auto}} td.net{{min-width:210px;font-size:12px;color:var(--ink2)}} .notes{{margin-top:6px;color:var(--fb-deep);font-weight:600}}
+section.card{{overflow-x:auto}} details.atlog summary{{cursor:pointer;color:var(--fb-deep);font-weight:600;margin:8px 0}} details.atlog pre{{max-height:520px;overflow:auto;background:#06233F;color:#C5D6E2;padding:12px;border-radius:8px;font-size:12px;line-height:1.45}} td.net{{min-width:210px;font-size:12px;color:var(--ink2)}} .notes{{margin-top:6px;color:var(--fb-deep);font-weight:600}}
 .banner{{background:var(--warn);color:#0b0b0b;padding:10px 14px;border-radius:10px;font-weight:600;margin:0 0 14px;box-shadow:0 4px 14px rgba(251,179,21,.35)}}
 .tiles{{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:14px;margin:-78px 0 10px;position:relative;z-index:3}}
 .tile{{background:var(--surface);border-radius:14px;padding:16px 16px 14px;box-shadow:0 10px 30px rgba(6,35,63,.12);border-top:4px solid var(--fb);transition:transform .15s}}
@@ -385,6 +385,16 @@ footer{{text-align:center;color:var(--ink3);font-size:12px;padding:20px 0 30px}}
                f"Full TX/RX/URC log with timestamps: <a href='{_esc(os.path.basename(at_client.log_path))}'>{_esc(os.path.basename(at_client.log_path))}</a> &middot; "
                f"data: <a href='{prefix}_cycles_summary.csv'>{prefix}_cycles_summary.csv</a>, {prefix}_cycle_&lt;n&gt;_bins.csv &middot; "
                f"<a href='{prefix}_config.json'>{prefix}_config.json</a> (re-run with <code>python main.py --config {prefix}_config.json</code>)</p>")  # links
+    out.append("<p class='muted'>The links work when this report is opened from its run folder (<code>logs/" + _esc(prefix) + "/</code>). "
+               "The full AT log is also included below, so the report stays complete when it is copied or e-mailed on its own.</p>")  # where the files are
+    try:  # embed the AT log so the report is self-contained
+        with open(at_client.log_path, encoding="utf-8", errors="replace") as fh:  # log written by ATClient
+            log_text = fh.read()  # whole log (a few hundred kB at most)
+    except OSError:  # log not readable
+        log_text = ""  # nothing to embed
+    if log_text:  # embed it, collapsed by default
+        out.append(f"<details class='atlog'><summary>Show the full AT log ({log_text.count(chr(10))} lines)</summary>"
+                   f"<pre>{_esc(log_text)}</pre></details>")  # collapsible block
     if at_client.failed_commands:  # unexpected failures
         out.append("<table><tr><th>Failed command</th><th>Result</th></tr>" + "".join(
             f"<tr><td><code>{_esc(c)}</code></td><td>{_esc(f)}</td></tr>" for c, f in at_client.failed_commands) + "</table>")  # list
