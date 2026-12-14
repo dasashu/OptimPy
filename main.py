@@ -58,6 +58,19 @@ def main() -> int:
     if args.simulate:  # command line forces simulation
         cfg.simulate = True  # remember it in the saved config / report
 
+    if not cfg.simulate:  # real hardware needs pyserial and ppk2-api: check now, before any question
+        missing = []  # packages that cannot be imported
+        for module, package in (("serial", "pyserial"), ("ppk2_api", "ppk2-api")):  # import name, pip name
+            try:  # try the import
+                __import__(module)  # import by name
+            except ImportError:  # not installed in THIS Python
+                missing.append(package)  # remember it
+        if missing:  # explain how to fix it
+            print(ui.bad("ERROR: ") + f"missing Python package(s): {', '.join(missing)} in {sys.executable}")  # which Python is running
+            print("  Fix: in the VS Code terminal run   python -m pip install -r requirements.txt")  # install command
+            print("  and select the same interpreter: Ctrl+Shift+P -> 'Python: Select Interpreter' (.venv).")  # interpreter hint
+            return 2  # exit code 2 = environment not ready
+
     if args.config and cfg.missing_server():  # placeholder server in a config file
         print(ui.bad("ERROR: ") + cfg.missing_server() + " Then run again.")  # explain before touching hardware
         return 3  # exit code 3 = server not configured
