@@ -50,7 +50,7 @@
   "mqtt_keepalive_s": 60,
   "mqtt_payload_text": "OptimPy MQTT cycle {cycle}",
   "mqtt_timeout_s": 30.0,
-  "dtr_backend": "uart_dtr",
+  "dtr_backend": "manual",
   "dtr_inverted_by_board": false,
   "ppk2_dtr_channel": 0,
   "battery_mah": 2400.0,
