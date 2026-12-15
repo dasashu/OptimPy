@@ -14,7 +14,7 @@ Step 3  write the HTML summary + CSV + full AT log, and open the report in the b
 | | |
 |---|---|
 | **What it does** | Powers a Fibocom MQ771 / LE270 from a Nordic PPK2, runs a chosen IoT traffic pattern N times, measures every microamp, and produces a customer-ready HTML report |
-| **Use cases** | 2.1 Power on, UDP, power off · 2.2 Power on, UDP, PSM (4 min), DTR wake · 2.3 Power on, UDP, eDRX (4 min), DTR wake · **2.4 Power on, MQTT connect + publish + close, PSM / eDRX (4 min), DTR wake** |
+| **Use cases** | 2.1 Power on, UDP, power off · 2.2 Power on, UDP, PSM (4 min), DTR wake · 2.3 Power on, UDP, eDRX (4 min), DTR wake · **2.4 Power on, MQTT connect + publish + close, PSM / eDRX (4 min), DTR wake** · **2.5 Power on with PSM, deep sleep 5 min, DTR wake (no data)** |
 | **Configuration** | Asked once (module, PSM, eDRX timers, cycles, use case), then sent to the module once as one AT sequence |
 | **Measurement** | PPK2 source meter, 100 kS/s, reduced to 10 ms bins, exact charge (uAh) and energy (mJ) per cycle and per phase, DTR level on PPK2 D0 |
 | **Outputs** | Per run, in `OptimPy/logs/UC<usecase>_<datetime>/`: `<name>_at_log.txt` (all modem UART traffic with timestamps), `<name>_report.html`, CSV data, `<name>_config.json` to repeat the run |
@@ -51,7 +51,7 @@ Close the nRF Connect Power Profiler app first, because only one program can ope
 
 ## 2a. Testing without hardware: the simulator
 
-Yes, OptimPy can run every use case (2.1, 2.2, 2.3 and 2.4) without a PPK2 or a module:
+Yes, OptimPy can run every use case (2.1 to 2.5) without a PPK2 or a module:
 ```
 python main.py --simulate                       # asks the questions, then runs on the simulator
 python main.py --simulate --config my.json      # repeat a saved configuration on the simulator
@@ -73,7 +73,7 @@ or pick **"OptimPy: simulator demo (no hardware)"** in VS Code (F5).
 2. PSM required? (shows the decoded timers and lets you change them)
 3. eDRX required? (asks the Cat-M and NB-IoT cycle and PTW)
 4. Number of cycles
-5. Use case 2.1 / 2.2 / 2.3 / 2.4, plus the sleep time (default 240 s) or the off time
+5. Use case 2.1 / 2.2 / 2.3 / 2.4 / 2.5, plus the sleep time (default 240 s, 300 s for 2.5) or the off time
 6. For 2.4: MQTT broker, port (1883), ClientID, user name, password, topic, QoS and message text. For 2.1 to 2.3: the UDP settings below
 7. RAI / fast RRC release delay in seconds (default 2 s, same on both modules), APN (empty by default), the **UDP server IP** (must be a real address), the **UDP port** (default 5000) and the **UDP payload text** (default `OptimPy cycle {cycle}`)
 
@@ -99,7 +99,7 @@ OptimPy then reads back every setting (`AT+CGDCONT?`, `AT+CEREG?`, `AT+CMEE?`, `
 
 ## 4a. Common settings: the same for every use case and both modules
 
-All settings live in one place, `optimpy/settings.py` (`OptimPyConfig`). Every module AT setting is built once in `optimpy/module_config.py` (`common_settings(cfg)`). Use cases 2.1, 2.2, 2.3 and 2.4 never define or change a setting. They only read the shared configuration, so a value such as the RAI / fast RRC release delay is identical in every use case. To change a setting, change it in the config (Step 1 answer or the JSON file) and it applies everywhere.
+All settings live in one place, `optimpy/settings.py` (`OptimPyConfig`). Every module AT setting is built once in `optimpy/module_config.py` (`common_settings(cfg)`). Use cases 2.1 to 2.5 never define or change a setting. They only read the shared configuration, so a value such as the RAI / fast RRC release delay is identical in every use case. To change a setting, change it in the config (Step 1 answer or the JSON file) and it applies everywhere.
 
 **Values are set in real units, the same on both modules.** OptimPy converts them to the encoding each module needs:
 
@@ -126,6 +126,7 @@ All settings live in one place, `optimpy/settings.py` (`OptimPyConfig`). Every m
 * 2.1 keeps DTR high and powers the module off between cycles (`off_time_s`).
 * 2.2 lets the module sleep in PSM and 2.3 in eDRX for `sleep_wait_s`. PSM and eDRX are switched on by the Step 1 answers, which also apply to every use case. If you run 2.2 with PSM off, or 2.3 with eDRX off, OptimPy warns you.
 * 2.4 sleeps in whichever mode the common settings enable: PSM if PSM = yes, otherwise eDRX if eDRX = yes, otherwise normal idle DRX (with a warning).
+* 2.5 needs PSM. If you pick 2.5 with PSM = no, OptimPy switches PSM on (same common CPSMS timers) and says so. Its sleep time defaults to 300 s (5 min). It sends no data, so no server is asked for.
 
 ## 5. Use cases (one file each in `optimpy/use_cases/`)
 
@@ -135,6 +136,7 @@ All settings live in one place, `optimpy/settings.py` (`OptimPyConfig`). Every m
 | `uc_2_2_psm.py` | DTR HIGH + 500 ms, `AT`, registration check, data call, UDP send, **DTR LOW**: RRC release, T3324, PSM. Waits 4 min, then repeats |
 | `uc_2_3_edrx.py` | same as 2.2, but the module sleeps in **eDRX**. `AT+CEDRXRDP` is read to show the eDRX values the network granted |
 | `uc_2_4_mqtt.py` | DTR wake, registration check, data call, **MQTT** `AT+MQTTUSER`, `AT+MQTTOPEN`, `AT+MQTTPUB`, `AT+MQTTCLOSE`, then **DTR LOW**: sleeps in PSM or eDRX (from the common settings) for 4 min, then repeats |
+| `uc_2_5_psm_sleep.py` | DTR HIGH + 500 ms, `AT`, registration check with `AT+CEREG?` (local, no radio traffic), **DTR LOW**: T3324 then **PSM deep sleep** for 5 min, then repeats. No data: it measures the pure PSM floor and the cost of a DTR wake |
 
 UDP send: `AT+MIPOPEN=1,,"<ip>",<port>,1` (1 = UDP), then `AT+MIPSEND=1,"<hex>"`, then `AT+MIPPUSH=1,"<ip>",<port>`, then `AT+MIPCLOSE=1`. This follows the Fibocom TCP/UDP guide.
 MQTT send: `AT+MQTTUSER=1,"<user>","<password>","<ClientID>"`, `AT+MQTTOPEN=1,"<broker>",<port>,<clean>,<keepalive>`, `AT+MQTTPUB=1,"<topic>",<qos>,<retain>,"<message>"`, `AT+MQTTCLOSE=1`. This follows the Fibocom MQTT application guide (section 3.1) and the MQTT AT manual.
@@ -180,7 +182,7 @@ The report has a navy-to-Fibocom-blue header with the wave shape from the Fiboco
 * **GTLPMMODE** is sent whether or not PSM/eDRX is on, because DTR is held high during 2.1 so it does no harm there. On LE270, `AT+CSCLK=1` is also sent and an ERROR is accepted.
 * **Use case 2.1:** the common settings that the module does not keep over power off (CEREG, CMEE, GTRRCREL, plus GTLPMMODE and CSCLK on LE270) are re-sent after every power-on, with exactly the values accepted in Step 1. The module is powered off without a detach, as specified.
 * **MQTT broker:** `mqtt_broker` is empty by default. Step 1 requires it, and a run from a config file stops with exit code 3 until it is set. Plain MQTT on port 1883 is used. TLS (port 8883) needs certificates loaded with `AT+GTSSLFILE` and is not part of this version. The password is stored in plain text in the run's config JSON.
-* **Cycle 1 of 2.2 / 2.3 / 2.4** includes the first network attach, so the headline averages use cycles 2..N.
+* **Cycle 1 of 2.2 / 2.3 / 2.4 / 2.5** includes the first network attach, so the headline averages use cycles 2..N.
 * The battery-life numbers are **estimates** built from the measured transaction charge and sleep floor. Long intervals are capped at "> 10 years".
 * Phase boundaries are set by the PC. They can be 10 to 50 ms late compared with the PPK2 samples because of USB latency. The charge totals are exact.
 
@@ -414,6 +416,23 @@ MQTT settings (Step 1 questions or the config JSON):
 | `mqtt_payload_text` | `OptimPy MQTT cycle {cycle}` | message text, at most 1024 bytes. A `"` is replaced by `'`, because a double quote would end the AT parameter |
 | `mqtt_client_index`, `mqtt_timeout_s` | `1`, `30` | Fibocom connection number (1 to 6), wait for the +MQTT results |
 
+**2.5 Power on with PSM, deep sleep, DTR wake, no data** (`uc_2_5_psm_sleep.py`)
+```
+(Step 1 already sent AT+CPSMS=1,,,"<T3412>","<T3324>" and AT+CFUN=1; PSM is forced on for 2.5)
+for cycle = 1..N:
+        ---- wake up ------------------------------------------------------ phase "wake"
+        DTR HIGH, wait 500 ms
+        AT                           repeated until OK (max 10 s)                         -> wake_s
+        ---- registration check (local query, no radio) ------------------ phase "attach"
+        AT+CEREG?                    every 2 s until stat = 1 (home) or 5 (roaming)       [max 180 s]
+                                     cycle 1 = first attach after AT+CFUN=1; keeps granted Active-Time / Periodic-TAU
+        cycle result = OK if the module answered and is registered
+        ---- deep sleep --------------------------------------------------- phase "sleep"
+        DTR LOW ; module: T3324 idle (6 s) -> PSM ; wait sleep_wait_s (300 s) ; end of cycle
+DTR HIGH at the end
+```
+Waking the UART with DTR does not contact the network, so the module stays in PSM radio-wise until it has data or T3412 expires. The report's "Sleep floor" column is the PSM deep sleep current, and cycles 2..N show the cost of one DTR wake.
+
 What the AT log looks like for the UDP part of one cycle (from a simulator run):
 ```
 TX   AT+MIPCALL?
@@ -445,7 +464,7 @@ energy mJ   = charge (C) x supply voltage (V) x 1000
 ```
 
 ### 8.6 Report calculations (`report.py`)
-* **Steady-state averages**: for 2.2 / 2.3 / 2.4 cycles 2..N are averaged, because cycle 1 contains the first attach. For 2.1 every cycle counts.
+* **Steady-state averages**: for 2.2 to 2.5 cycles 2..N are averaged, because cycle 1 contains the first attach. For 2.1 every cycle counts.
 * **Sleep floor**: the median of the 10 ms bin averages over the last 30 s of the "sleep" phase. The median ignores paging and TAU spikes.
 * **Time to floor**: time from DTR LOW until the 1 s rolling average is at or below max(2 x floor, floor + 5 uA).
 * **Transaction charge**: wake + attach + data call + UDP + the sleep-phase tail until the floor is reached.
@@ -487,4 +506,5 @@ OptimPy/
       uc_2_2_psm.py            use case 2.2
       uc_2_3_edrx.py           use case 2.3
       uc_2_4_mqtt.py           use case 2.4 (MQTT)
+      uc_2_5_psm_sleep.py      use case 2.5 (PSM deep sleep only, no data)
 ```

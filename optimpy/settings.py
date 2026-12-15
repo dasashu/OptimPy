@@ -23,6 +23,7 @@ USE_CASES = {  # predefined use cases the user picks from in Step 1, question 5
     "2.2": "Power On -> UDP data -> PSM, wake by DTR after the wait time",  # use case 2.2
     "2.3": "Power On -> UDP data -> eDRX, wake by DTR after the wait time",  # use case 2.3
     "2.4": "Power On -> MQTT connect + publish + close -> PSM / eDRX sleep (common settings), wake by DTR",  # use case 2.4
+    "2.5": "Power On with PSM -> deep sleep 5 min -> wake by DTR (no data, measures the PSM floor)",  # use case 2.5
 }
 
 # T3412 / Periodic-TAU unit table (bits 8..6 of the GPRS Timer 3 IE, 3GPP TS 24.008 10.5.7.4a,
@@ -119,7 +120,7 @@ class OptimPyConfig:
     psm_enabled: bool = False  # question 2: PSM required (yes / no)
     edrx_enabled: bool = False  # question 3: eDRX required (yes / no)
     cycles: int = 3  # question 4: how many times the selected use case is repeated
-    use_case: str = "2.1"  # question 5: selected use case ("2.1", "2.2", "2.3" or "2.4")
+    use_case: str = "2.1"  # question 5: selected use case ("2.1" to "2.5")
 
     # ---------------- Step 1, item 6: generic AT start-up values ----------------
     apn: str = ""  # APN written with AT+CGDCONT=1,"IP","<apn>" ("" = network provided APN)
@@ -198,6 +199,8 @@ class OptimPyConfig:
         """Return an error text if the server needed by the selected use case is still a placeholder ('' = OK)."""
         if self.simulate:  # the simulator does not need a real server
             return ""  # nothing missing
+        if self.use_case == "2.5":  # PSM sleep only: no data, no server
+            return ""  # nothing needed
         if self.use_case == "2.4":  # MQTT use case
             return "" if self.mqtt_broker else "mqtt_broker is empty. Set mqtt_broker / mqtt_port to your MQTT broker."  # broker needed
         if self.udp_server_ip in ("", "0.0.0.0"):  # UDP use cases

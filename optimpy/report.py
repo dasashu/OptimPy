@@ -167,7 +167,7 @@ def build_report(run_dir: str, cfg, results: list, config_summary: dict, at_clie
     prefix = os.path.basename(os.path.normpath(run_dir))  # <usecase>_<datetime>, used in every file name
     write_csv(run_dir, results)  # CSV exports next to the report
     ok = sum(1 for r in results if r.ok)  # cycles passed
-    steady = results[1:] if (len(results) > 1 and cfg.use_case in ("2.2", "2.3", "2.4")) else results  # cycle 1 includes the first attach
+    steady = results[1:] if (len(results) > 1 and cfg.use_case in ("2.2", "2.3", "2.4", "2.5")) else results  # cycle 1 includes the first attach
     charge = [r.measurement.charge_uah for r in steady]  # charge per cycle
     energy = [r.measurement.energy_mj for r in steady]  # energy per cycle
     floors = [f for f in (r.measurement.floor_ua("sleep") for r in steady) if f is not None]  # sleep floors
@@ -188,7 +188,7 @@ def build_report(run_dir: str, cfg, results: list, config_summary: dict, at_clie
         active.append((q_act, s_act))  # (uAh, s)
     act_uah = mean([a[0] for a in active])  # mean active charge
     act_s = mean([a[1] for a in active])  # mean active duration
-    base_ua = floor if cfg.use_case in ("2.2", "2.3", "2.4") else (mean(off_ua) or 0.0)  # current between transactions
+    base_ua = floor if cfg.use_case in ("2.2", "2.3", "2.4", "2.5") else (mean(off_ua) or 0.0)  # current between transactions
     if cfg.use_case == "2.1":  # power-off case: add the boot/attach of every cycle, nothing between
         period_s = (mean([r.measurement.duration_s for r in steady]) or 0) + cfg.off_time_s  # cycle period as tested
     else:  # PSM / eDRX
@@ -298,7 +298,7 @@ footer{{text-align:center;color:var(--ink3);font-size:12px;padding:20px 0 30px}}
                "<path d='M0,104 C420,84 980,82 1440,112 L1440,120 L0,120 Z' fill='var(--bg)'/></svg></header><main class='wrap'>")  # hero header
     steady_note = " (cycles 2..N; cycle 1 includes the first network attach)" if steady is not results else ""  # explain averaging
     tiles = [  # (value, label)
-        (f"{ok} / {len(results)}", "cycles with data sent (UDP / MQTT)"),
+        (f"{ok} / {len(results)}", "cycles woken and registered (no data)" if cfg.use_case == "2.5" else "cycles with data sent (UDP / MQTT)"),
         (f"{avg_charge:.1f} uAh" if avg_charge is not None else "-", "charge per cycle" + steady_note),
         (f"{avg_energy:.1f} mJ" if avg_energy is not None else "-", "energy per cycle"),
         (f"{act_s:.1f} s" if act_s is not None else "-", "active time per cycle (until sleep floor)"),
@@ -309,7 +309,9 @@ footer{{text-align:center;color:var(--ink3);font-size:12px;padding:20px 0 30px}}
                                               for i, (v, k) in enumerate(tiles)) + "</div>")  # tiles (battery life highlighted)
 
     if projections:  # battery projections
-        out.append("<h2>Battery-life projection by reporting interval</h2><p class='muted'>Charge per transaction (wake, attach, data call, UDP / MQTT and the tail until the sleep floor is reached: "
+        what_tx = "Charge per DTR wake (wake, registration check and the tail until the PSM floor is reached, no data: " if cfg.use_case == "2.5" else \
+            "Charge per transaction (wake, attach, data call, UDP / MQTT and the tail until the sleep floor is reached: "  # what one event contains
+        out.append(f"<h2>Battery-life projection by {'wake' if cfg.use_case == '2.5' else 'reporting'} interval</h2><p class='muted'>" + what_tx +
                    f"{act_uah:.1f} uAh over {act_s:.1f} s) + {_fmt_ua(base_ua)} for the rest of the interval, {cfg.battery_mah:.0f} mAh battery. "
                    "Estimate only: ignores battery self-discharge, temperature, periodic TAU and network-dependent paging changes.</p>")  # explanation
         out.append("<table><tr><th>Report</th><th>Average current</th><th>Estimated battery life</th></tr>" + "".join(
@@ -333,7 +335,7 @@ footer{{text-align:center;color:var(--ink3);font-size:12px;padding:20px 0 30px}}
     out.append("</table><p class='muted'>Wake/boot, attach, data call and UDP / MQTT are host-side durations of the AT exchanges. "
                "Charge, energy, average and peak come from the PPK2 samples (100 kS/s). \"To floor\" = time from DTR low until the 1 s average is within 2x of the sleep floor.</p>")  # footnote
 
-    if downlink is not None:  # downlink section: everything the server sent, in arrival order
+    if downlink is not None and cfg.use_case != "2.5":  # downlink section (2.5 sends no data): everything the server sent, in arrival order
         msgs = sorted(downlink.messages + downlink.events, key=lambda d: d["t"])  # data + indications
         wait = cfg.downlink_wait_s  # receive window length
         what = (f"subscribed topic <code>{_esc(cfg.sub_topic())}</code>" if cfg.use_case == "2.4" else f"UDP replies from {_esc(cfg.udp_server_ip)}:{cfg.udp_server_port}")  # source
@@ -368,7 +370,7 @@ footer{{text-align:center;color:var(--ink3);font-size:12px;padding:20px 0 30px}}
     rows = [("Module", cfg.module), ("Use case", cfg.use_case), ("Cycles requested", cfg.cycles), ("PSM", "yes" if cfg.psm_enabled else "no"),
             ("eDRX", "yes" if cfg.edrx_enabled else "no"), ("APN", cfg.apn or "(network provided)"), ("UDP server" if cfg.use_case != "2.4" else "MQTT broker",
              f"{cfg.udp_server_ip}:{cfg.udp_server_port}" if cfg.use_case != "2.4" else f"{cfg.mqtt_broker}:{cfg.mqtt_port}, topic {cfg.mqtt_topic}, QoS {cfg.mqtt_qos}, ClientID {cfg.mqtt_client_id}"),
-            ("Sleep wait (2.2 / 2.3 / 2.4)", f"{cfg.sleep_wait_s:.0f} s"), ("Off time (2.1)", f"{cfg.off_time_s:.0f} s"),
+            ("Sleep wait (2.2 to 2.5)", f"{cfg.sleep_wait_s:.0f} s"), ("Off time (2.1)", f"{cfg.off_time_s:.0f} s"),
             ("DTR control", f"{cfg.dtr_backend}, board inversion {cfg.dtr_inverted_by_board}"),
             ("RAI / fast RRC release", f"{cfg.rrc_release_s:g} s (same real delay on MQ771 and LE270)")] + list(cfg.describe_timers().items())  # rows
     out.append("".join(f"<tr><th>{_esc(k)}</th><td>{_esc(v)}</td></tr>" for k, v in rows) + "</table>")  # table
