@@ -9,7 +9,7 @@ the Step 1 answers that apply to all use cases:
 Every AT command of one cycle (Fibocom MTC MQTT application guide V1.3 section 3.1, MQTT AT manual V1.5):
     DTR HIGH, wait 500 ms, AT -> OK                                         phase "wake"
     AT+CEREG? until stat 1 / 5                                              phase "attach"
-    AT+MIPCALL? / AT+MIPCALL=1 -> "+MIPCALL: <ip>"                          phase "data_call"
+    AT+CGDCONT? / MIPCALL? / MIPCALL=1,<cid> -> "+MIPCALL: <ip>"                          phase "data_call"
     AT+MQTTUSER=1,"<user>","<password>","<ClientID>"         -> OK          phase "mqtt_tx"
     AT+MQTTOPEN=1,"<broker>",<port>,<clean>,<keepalive>     -> "+MQTTOPEN: 1,1"   (TCP + CONNECT/CONNACK)
     AT+MQTTSUB=1,"<topic>/ack",<qos>                        -> "+MQTTSUB: 1,1"    (downlink subscription)

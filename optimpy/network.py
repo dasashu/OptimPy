@@ -2,9 +2,11 @@
 
 AT sequence used (Fibocom MTC TCP/UDP application guide V1.4 + TCP/UDP AT manual V2.0):
     AT+CEREG?                         -> wait for <stat> 1 (home) or 5 (roaming)
-    AT+MIPCALL?                       -> is the internal data call (PDP, cid 1) already up?
-    AT+MIPCALL=1                      -> OK, then async URC "+MIPCALL: <local IP>"
-    AT+MIPOPEN=<id>,,"<ip>",<port>,1  -> OK, then async URC "+MIPOPEN: <id>,1"  (protocol 1 = IPv4 UDP)
+    AT+CGDCONT?                       -> list the PDP contexts: +CGDCONT: <cid>,"<type>","<APN>","<IP>",...
+                                         take the context id (cid) that has an IP allocated (else the first one)
+    AT+MIPCALL?                       -> is the internal data call already up? "+MIPCALL: 1,<ip>" = yes, reuse it
+    AT+MIPCALL=1,<cid>                -> OK, then async URC "+MIPCALL: <local IP>"  (data call on that context)
+    AT+MIPOPEN=<id>,<local port>,"<ip>",<port>,1 -> OK, then URC "+MIPOPEN: <id>,1"  (1 = UDP; guide V1.4 3.4.2)
     AT+MIPSEND=<id>,"<hex data>"      -> "+MIPSEND: <id>,0,<free>" OK  (data stored in the socket buffer)
     AT+MIPPUSH=<id>,"<ip>",<port>     -> "+MIPPUSH: <id>,0" OK         (datagram handed to the stack)
     [receive window, cfg.downlink_wait_s] -> "+MIPRUDP: <ip>,<port>,<id>,<left>,<hex data>" if the server answers
@@ -64,34 +66,66 @@ def wait_registered(at, timeout_s: float, poll_s: float = 2.0) -> dict | None:
     return None  # never registered
 
 
-def ensure_data_call(at, timeout_s: float = 60) -> str | None:
-    """Make sure the internal data call is active and return the local IP address (or None)."""
-    resp = at.send("AT+MIPCALL?", timeout=3)  # query the call state: +MIPCALL: <status>[,<ip>]
+def read_pdp_contexts(at) -> list[dict]:
+    """AT+CGDCONT? -> list of {"cid", "type", "apn", "ip"} (one per +CGDCONT line)."""
+    resp = at.send("AT+CGDCONT?", timeout=3)  # read the defined PDP contexts
+    contexts = []  # result
+    for line in resp.lines:  # every answer line
+        m = re.match(r'^\+CGDCONT:\s*(\d+)\s*,\s*"([^"]*)"\s*,\s*"([^"]*)"(?:\s*,\s*"([^"]*)")?', line)  # cid,"type","apn"[,"addr"]
+        if m:  # a context line
+            contexts.append({"cid": int(m.group(1)), "type": m.group(2), "apn": m.group(3), "ip": m.group(4) or ""})  # keep it
+    return contexts  # may be empty
+
+
+def pick_context(contexts: list[dict]) -> dict | None:
+    """The context to use: the first one with an IP allocated, else the first defined one."""
+    for ctx in contexts:  # in cid order (module order)
+        if ctx["ip"] and ctx["ip"] not in ("0.0.0.0", "0", "::"):  # IP allocated by the network
+            return ctx  # use it
+    return contexts[0] if contexts else None  # no IP yet: first defined context
+
+
+def ensure_data_call(at, timeout_s: float = 60, log=None) -> dict:
+    """AT+CGDCONT? (IP / context id), then AT+MIPCALL? / AT+MIPCALL=1,<cid>.
+
+    Returns {"ip": <local ip or None>, "cid": <context id>, "apn": <apn>, "pdp_ip": <IP shown by CGDCONT>}.
+    """
+    contexts = read_pdp_contexts(at)  # step 1: which context, which IP
+    chosen = pick_context(contexts)  # context to dial on
+    cid = chosen["cid"] if chosen else 1  # module default context 1 if CGDCONT? gave nothing
+    info = {"ip": None, "cid": cid, "apn": chosen["apn"] if chosen else "", "pdp_ip": chosen["ip"] if chosen else ""}  # result
+    if log:  # tell the user what was found
+        log(f"[PDP] CGDCONT: cid {cid}, APN \"{info['apn']}\", IP {info['pdp_ip'] or 'not allocated yet'}")  # one line
+    resp = at.send("AT+MIPCALL?", timeout=3)  # step 2: query the call state: +MIPCALL: <status>[,<ip>]
     line = resp.first("+MIPCALL:")  # answer line
     if line:  # got one
-        fields = [f.strip() for f in line.split(":", 1)[1].split(",")]  # split the fields
+        fields = [f.strip().strip('"') for f in line.split(":", 1)[1].split(",")]  # split the fields
         if fields and fields[0] == "1" and len(fields) > 1:  # status 1 = connected, IP present
-            return fields[1]  # already connected: reuse the IP
+            info["ip"] = fields[1]  # already connected: reuse the IP
+            return info  # done
     start = time.time()  # reference time for the URC search
-    resp = at.send("AT+MIPCALL=1", timeout=10)  # activate the internal PDP (cid 1, APN from AT+CGDCONT)
+    resp = at.send(f"AT+MIPCALL=1,{cid}", timeout=10)  # step 3: data call on the context id read from CGDCONT
     if not resp.ok:  # command refused
-        return None  # caller reports the failure
+        return info  # caller reports the failure
     match = at.wait_for(r"^\+MIPCALL:\s*([0-9a-fA-F\.:]+)", timeout=timeout_s, since=start)  # async URC with the IP
-    if not match or match.group(1) == "0":  # no URC or "+MIPCALL: 0" (activation failed)
-        return None  # failure
-    return match.group(1)  # local IP address
+    if match and match.group(1) != "0":  # "+MIPCALL: 0" = activation failed
+        info["ip"] = match.group(1)  # local IP address
+    return info  # outcome
 
 
-def udp_send(at, socket_id: int, server_ip: str, server_port: int, payload: bytes, timeout_s: float = 15, before_close=None) -> dict:
+def udp_send(at, socket_id: int, server_ip: str, server_port: int, payload: bytes, timeout_s: float = 15, before_close=None,
+             local_port: int = 0) -> dict:
     """Open a UDP socket, send one datagram, close the socket. Returns a dict with timings / result.
 
     before_close: optional callable run after a successful MIPPUSH while the socket is still open
     (the downlink receive window: a server reply is only delivered while the socket is open).
+    local_port: module source port (guide 3.4.2 example uses 5001); 0 = leave empty, the module picks one.
     """
     result = {"ok": False, "bytes": len(payload), "step": ""}  # result container
     t0 = time.time()  # start time
     start = time.time()  # reference for the URC search
-    resp = at.send(f'AT+MIPOPEN={socket_id},,"{server_ip}",{server_port},1', timeout=5)  # protocol 1 = IPv4 UDP
+    src = str(local_port) if local_port else ""  # source port field
+    resp = at.send(f'AT+MIPOPEN={socket_id},{src},"{server_ip}",{server_port},1', timeout=5)  # protocol 1 = IPv4 UDP
     if not resp.ok:  # refused (e.g. socket already open)
         result["step"] = f"MIPOPEN {resp.final}"  # remember where it failed
         return result  # stop here

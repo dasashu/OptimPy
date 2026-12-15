@@ -82,12 +82,15 @@ def attach_and_data_call(ctx: RunContext, result: CycleResult) -> bool:
     result.network.update({k: v for k, v in reg.items() if k != "stat"})  # keep TAC, cell, RAT, granted timers
     ppk.set_phase("data_call")  # PDP / internal data call activation
     t0 = time.time()  # start time
-    ip = network.ensure_data_call(at, cfg.data_call_timeout_s)  # AT+MIPCALL? / AT+MIPCALL=1
+    call = network.ensure_data_call(at, cfg.data_call_timeout_s, log=ctx.log)  # AT+CGDCONT? / AT+MIPCALL? / AT+MIPCALL=1,<cid>
     result.timings["data_call_s"] = round(time.time() - t0, 2)  # duration
-    if not ip:  # no IP address
-        result.notes.append("AT+MIPCALL failed (no IP address)")  # failure reason
+    result.network["cid"] = call["cid"]  # PDP context id used (from AT+CGDCONT?)
+    if call.get("apn"):  # APN shown by CGDCONT
+        result.network["apn"] = call["apn"]  # for the report
+    if not call["ip"]:  # no IP address
+        result.notes.append(f"AT+MIPCALL=1,{call['cid']} failed (no IP address)")  # failure reason
         return False  # stop here
-    result.network["ip"] = ip  # local IP for the report
+    result.network["ip"] = call["ip"]  # local IP for the report
     return True  # ready to send data
 
 
@@ -99,7 +102,8 @@ def attach_and_send(ctx: RunContext, result: CycleResult, cycle: int) -> None:
     ppk.set_phase("udp_tx")  # UDP transmission
     ppk.mark("UDP send")  # chart marker
     udp = network.udp_send(at, cfg.udp_socket_id, cfg.udp_server_ip, cfg.udp_server_port, payload_for(cfg, cycle), cfg.socket_timeout_s,
-                           before_close=lambda: receive_window(ctx, result, ("UDP",), f"a UDP reply from {cfg.udp_server_ip}:{cfg.udp_server_port}"))  # send one datagram, then receive window
+                           before_close=lambda: receive_window(ctx, result, ("UDP",), f"a UDP reply from {cfg.udp_server_ip}:{cfg.udp_server_port}"),
+                           local_port=cfg.udp_local_port)  # send one datagram, then receive window
     result.timings["udp_s"] = udp.get("duration_s", 0)  # duration
     result.ok = udp["ok"]  # cycle success = datagram accepted by the module stack
     if not udp["ok"]:  # failure

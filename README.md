@@ -150,13 +150,14 @@ All settings live in one place, `optimpy/settings.py` (`OptimPyConfig`). Every m
 
 | File | Cycle |
 |---|---|
-| `uc_2_1_power_off.py` | PPK2 power ON, boot, re-send the non-persistent common settings (same values), attach, `AT+MIPCALL=1`, UDP send, **PPK2 power OFF**, off time |
+| `uc_2_1_power_off.py` | PPK2 power ON, boot, re-send the non-persistent common settings (same values), attach, `AT+CGDCONT?` + `AT+MIPCALL=1,<cid>`, UDP send, **PPK2 power OFF**, off time |
 | `uc_2_2_psm.py` | DTR HIGH + 500 ms, `AT`, registration check, data call, UDP send, **DTR LOW**: RRC release, T3324, PSM. Waits 4 min, then repeats |
 | `uc_2_3_edrx.py` | same as 2.2, but the module sleeps in **eDRX**. `AT+CEDRXRDP` is read to show the eDRX values the network granted |
 | `uc_2_4_mqtt.py` | DTR wake, registration check, data call, **MQTT** `AT+MQTTUSER`, `AT+MQTTOPEN`, `AT+MQTTPUB`, `AT+MQTTCLOSE`, then **DTR LOW**: sleeps in PSM or eDRX (from the common settings) for 4 min, then repeats |
 | `uc_2_5_psm_sleep.py` | DTR HIGH + 500 ms, `AT`, registration check with `AT+CEREG?` (local, no radio traffic), **DTR LOW**: T3324 then **PSM deep sleep** for 5 min, then repeats. No data: it measures the pure PSM floor and the cost of a DTR wake |
 
-UDP send: `AT+MIPOPEN=1,,"<ip>",<port>,1` (1 = UDP), then `AT+MIPSEND=1,"<hex>"`, then `AT+MIPPUSH=1,"<ip>",<port>`, then `AT+MIPCLOSE=1`. This follows the Fibocom TCP/UDP guide.
+Data call: `AT+CGDCONT?` shows the PDP contexts and the IP allocated; OptimPy takes the context id (cid) that has an IP (else the first one), checks `AT+MIPCALL?` and, if the call is not up, sends `AT+MIPCALL=1,<cid>`.
+UDP send: `AT+MIPOPEN=1,5001,"<ip>",<port>,1` (local port 5001, 1 = UDP, as in guide V1.4 section 3.4.2), then `AT+MIPSEND=1,"<hex>"`, then `AT+MIPPUSH=1,"<ip>",<port>`, then `AT+MIPCLOSE=1`. This follows the Fibocom TCP/UDP guide.
 MQTT send: `AT+MQTTUSER=1,"<user>","<password>","<ClientID>"`, `AT+MQTTOPEN=1,"<broker>",<port>,<clean>,<keepalive>`, `AT+MQTTPUB=1,"<topic>",<qos>,<retain>,"<message>"`, `AT+MQTTCLOSE=1`. This follows the Fibocom MQTT application guide (section 3.1) and the MQTT AT manual.
 DTR wake and sleep follow the Fibocom Sleep and Wakeup guide: GTLPMMODE=2,1, and a 500 ms wait after wake-up.
 
@@ -264,9 +265,10 @@ In the code, the registration, data call and UDP steps are one shared function, 
 attach_and_send(cycle):
   phase "attach"    : repeat AT+CEREG? every 2 s until <stat> = 1 (home) or 5 (roaming)   [max 180 s]
                       keep TAC, cell, RAT, granted Active-Time / Periodic-TAU for the report
-  phase "data_call" : AT+MIPCALL?  -> "+MIPCALL: 1,<ip>" means already up
-                      otherwise AT+MIPCALL=1 -> OK -> wait for URC "+MIPCALL: <ip>"         [max 60 s]
-  phase "udp_tx"    : AT+MIPOPEN=1,,"<server>",<port>,1   -> OK -> URC "+MIPOPEN: 1,1"   (1 = UDP)
+  phase "data_call" : AT+CGDCONT?  -> +CGDCONT: <cid>,"<type>","<APN>","<IP>"  take the cid with an IP (else the first)
+                      AT+MIPCALL?  -> "+MIPCALL: 1,<ip>" means already up
+                      otherwise AT+MIPCALL=1,<cid> -> OK -> wait for URC "+MIPCALL: <ip>"   [max 60 s]
+  phase "udp_tx"    : AT+MIPOPEN=1,5001,"<server>",<port>,1 -> OK -> URC "+MIPOPEN: 1,1"  (5001 = local port, 1 = UDP)
                       AT+MIPSEND=1,"<payload hex>"         -> "+MIPSEND: 1,0,<free>" OK
                       AT+MIPPUSH=1,"<server>",<port>       -> "+MIPPUSH: 1,0" OK         (0 = sent)
   phase "rx_wait"   : socket still open, wait up to downlink_wait_s (5 s) for "+MIPRUDP: ..." (section 8.3a)
@@ -307,6 +309,7 @@ UDP settings used in every cycle (Step 1 questions or the config JSON):
 | `udp_server_port` | `2026` | UDP port of the server |
 | `udp_payload_text` | `I am OptimPy sending test data` | datagram content (30 bytes). Add `{cycle}` to include the cycle number. It is sent hex-encoded, so "I am OptimPy sending test data" becomes `4920616D204F7074696D50792073656E64696E6720746573742064617461` |
 | `udp_socket_id` | `1` | socket number used by MIPOPEN / MIPSEND / MIPPUSH / MIPCLOSE |
+| `udp_local_port` | `5001` | module source port in `AT+MIPOPEN` (guide 3.4.2 example). 0 = leave the field empty, the module picks one |
 | `downlink_wait_s` | `5` | seconds the socket stays open after MIPPUSH to receive the server reply (`+MIPRUDP`). 0 = close right away |
 
 **2.1 Power on, UDP, power off** (`uc_2_1_power_off.py`)
@@ -320,11 +323,12 @@ for cycle = 1..N:
         AT+CEREG=4, AT+CMEE=2, AT+GTRRCREL=<n> (+ GTLPMMODE, CSCLK on LE270)  same common settings, re-sent
         ---- network registration ------------------------------------- phase "attach"
         AT+CEREG?                    every 2 s until +CEREG: 4,<stat>,...  stat = 1 (home) or 5 (roaming)   [max 180 s]
-        ---- data call (PDP context 1, APN from AT+CGDCONT) ------------ phase "data_call"
+        ---- data call (context id read from AT+CGDCONT?) -------------- phase "data_call"
+        AT+CGDCONT?                  +CGDCONT: <cid>,"IP","<APN>","<IP>"  -> cid with an IP allocated (else first)
         AT+MIPCALL?                  "+MIPCALL: 1,<ip>" = already up -> skip the next line
-        AT+MIPCALL=1                 OK, then wait for URC "+MIPCALL: <local ip>"                          [max 60 s]
+        AT+MIPCALL=1,<cid>           OK, then wait for URC "+MIPCALL: <local ip>"                          [max 60 s]
         ---- UDP datagram to udp_server_ip:udp_server_port ------------- phase "udp_tx"
-        AT+MIPOPEN=1,,"<udp_server_ip>",<udp_server_port>,1      OK, then URC "+MIPOPEN: 1,1"  (last 1 = UDP)
+        AT+MIPOPEN=1,5001,"<udp_server_ip>",<udp_server_port>,1  OK, then URC "+MIPOPEN: 1,1"  (5001 local port, last 1 = UDP)
         AT+MIPSEND=1,"<payload as hex>"                          "+MIPSEND: 1,0,<free buffer>"  OK
         AT+MIPPUSH=1,"<udp_server_ip>",<udp_server_port>         "+MIPPUSH: 1,0"  OK   <- 0 = datagram sent
         ---- downlink receive window (socket still open) --------------- phase "rx_wait"
@@ -344,11 +348,12 @@ for cycle = 1..N:
         AT                           repeated until OK (max 10 s)                         -> wake_s
         ---- network registration ------------------------------------- phase "attach"
         AT+CEREG?                    every 2 s until +CEREG: 4,<stat>,...  stat = 1 (home) or 5 (roaming)   [max 180 s]
-        ---- data call (PDP context 1, APN from AT+CGDCONT) ------------ phase "data_call"
+        ---- data call (context id read from AT+CGDCONT?) -------------- phase "data_call"
+        AT+CGDCONT?                  +CGDCONT: <cid>,"IP","<APN>","<IP>"  -> cid with an IP allocated (else first)
         AT+MIPCALL?                  "+MIPCALL: 1,<ip>" = already up -> skip the next line
-        AT+MIPCALL=1                 OK, then wait for URC "+MIPCALL: <local ip>"                          [max 60 s]
+        AT+MIPCALL=1,<cid>           OK, then wait for URC "+MIPCALL: <local ip>"                          [max 60 s]
         ---- UDP datagram to udp_server_ip:udp_server_port ------------- phase "udp_tx"
-        AT+MIPOPEN=1,,"<udp_server_ip>",<udp_server_port>,1      OK, then URC "+MIPOPEN: 1,1"  (last 1 = UDP)
+        AT+MIPOPEN=1,5001,"<udp_server_ip>",<udp_server_port>,1  OK, then URC "+MIPOPEN: 1,1"  (5001 local port, last 1 = UDP)
         AT+MIPSEND=1,"<payload as hex>"                          "+MIPSEND: 1,0,<free buffer>"  OK
         AT+MIPPUSH=1,"<udp_server_ip>",<udp_server_port>         "+MIPPUSH: 1,0"  OK   <- 0 = datagram sent
         ---- downlink receive window (socket still open) --------------- phase "rx_wait"
@@ -373,11 +378,12 @@ for cycle = 1..N:
         AT                           repeated until OK (max 10 s)                         -> wake_s
         ---- network registration ------------------------------------- phase "attach"
         AT+CEREG?                    every 2 s until +CEREG: 4,<stat>,...  stat = 1 (home) or 5 (roaming)   [max 180 s]
-        ---- data call (PDP context 1, APN from AT+CGDCONT) ------------ phase "data_call"
+        ---- data call (context id read from AT+CGDCONT?) -------------- phase "data_call"
+        AT+CGDCONT?                  +CGDCONT: <cid>,"IP","<APN>","<IP>"  -> cid with an IP allocated (else first)
         AT+MIPCALL?                  "+MIPCALL: 1,<ip>" = already up -> skip the next line
-        AT+MIPCALL=1                 OK, then wait for URC "+MIPCALL: <local ip>"                          [max 60 s]
+        AT+MIPCALL=1,<cid>           OK, then wait for URC "+MIPCALL: <local ip>"                          [max 60 s]
         ---- UDP datagram to udp_server_ip:udp_server_port ------------- phase "udp_tx"
-        AT+MIPOPEN=1,,"<udp_server_ip>",<udp_server_port>,1      OK, then URC "+MIPOPEN: 1,1"  (last 1 = UDP)
+        AT+MIPOPEN=1,5001,"<udp_server_ip>",<udp_server_port>,1  OK, then URC "+MIPOPEN: 1,1"  (5001 local port, last 1 = UDP)
         AT+MIPSEND=1,"<payload as hex>"                          "+MIPSEND: 1,0,<free buffer>"  OK
         AT+MIPPUSH=1,"<udp_server_ip>",<udp_server_port>         "+MIPPUSH: 1,0"  OK   <- 0 = datagram sent
         ---- downlink receive window (socket still open) --------------- phase "rx_wait"
@@ -404,7 +410,7 @@ for cycle = 1..N:
         ---- network registration ------------------------------------- phase "attach"
         AT+CEREG?                    every 2 s until stat = 1 (home) or 5 (roaming)       [max 180 s]
         ---- data call -------------------------------------------------- phase "data_call"
-        AT+MIPCALL?  /  AT+MIPCALL=1 -> URC "+MIPCALL: <local ip>"                          [max 60 s]
+        AT+CGDCONT? -> cid  /  AT+MIPCALL?  /  AT+MIPCALL=1,<cid> -> URC "+MIPCALL: <local ip>"   [max 60 s]
         ---- MQTT transaction ------------------------------------------- phase "mqtt_tx"
         AT+MQTTUSER=1,"<mqtt_username>","<mqtt_password>","<mqtt_client_id>"     OK
         AT+MQTTOPEN=1,"<mqtt_broker>",<mqtt_port>,<clean_session>,<keepalive>    OK, URC "+MQTTOPEN: 1,1"   (1 = connected)
@@ -457,11 +463,13 @@ Waking the UART with DTR does not contact the network, so the module stays in PS
 
 What the AT log looks like for the UDP part of one cycle (from a simulator run):
 ```
+TX   AT+CGDCONT?
+RX   +CGDCONT: 1,"IP","","10.45.0.12",0,0,0,0
 TX   AT+MIPCALL?
 RX   +MIPCALL: 0
-TX   AT+MIPCALL=1
+TX   AT+MIPCALL=1,1
 URC  +MIPCALL: 10.45.0.12
-TX   AT+MIPOPEN=1,,"217.160.51.223",2026,1
+TX   AT+MIPOPEN=1,5001,"217.160.51.223",2026,1
 URC  +MIPOPEN: 1,1
 TX   AT+MIPSEND=1,"4920616D204F7074696D50792073656E64696E6720746573742064617461"
 RX   +MIPSEND: 1,0,2030

@@ -23,6 +23,7 @@ class SimWorld:
         self.cfun = 1  # module functionality level (CFUN default after boot = 1)
         self.registered_at = None  # time when registration completes (None = not attaching)
         self.ip = None  # data call IP address
+        self.apn = ""  # APN of PDP context 1 (AT+CGDCONT)
         self.last_activity = 0.0  # last RRC activity (command needing the network / data)
         self.tx_until = 0.0  # end of the current transmit burst
         self.idle_since = 0.0  # time when RRC was released
@@ -208,6 +209,14 @@ class FakeModuleSerial:
             self._emit("OK", 0.03)  # final result
             if stat == 1:  # registered: a query in PSM / idle triggers a service request in this model
                 w.touch()  # radio activity
+        elif up == "AT+CGDCONT?":  # PDP contexts: cid 1, IP allocated once registered (default bearer)
+            addr = w.ip or ("10.45.0.12" if w.registered() else "0.0.0.0")  # network-assigned address
+            self._emit(f'+CGDCONT: 1,"IP","{w.apn}","{addr}",0,0,0,0')  # 27.007 read answer
+            self._emit("OK", 0.03)  # final result
+        elif up.startswith("AT+CGDCONT="):  # define the context
+            m = re.match(r'AT\+CGDCONT=\d+,"[^"]*","([^"]*)"', cmd, re.I)  # APN
+            w.apn = m.group(1) if m else ""  # stored
+            self._emit("OK")  # accepted
         elif up == "AT+MIPCALL?":  # data call status
             self._emit(f"+MIPCALL: 1,{w.ip}" if w.ip else "+MIPCALL: 0")  # status line
             self._emit("OK", 0.03)  # final result
