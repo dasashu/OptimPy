@@ -5,10 +5,10 @@ the AT port. OptimPy registers a handler for each of them in the AT client reade
 the message, prints it, writes it to the AT log and marks it on the current trace.
 
 Formats (Fibocom MTC TCP/UDP application guide V1.4 section 2.3.2, MQTT application guide V1.3 section 3):
-    +MIPRUDP: <Source_IP>,<Source_Port>,<Socket_ID>,<Left>,<hex data>   UDP datagram received
-              (hex encoding because Step 1 sends AT+GTSET="IPRFMT",0; example
-               "+MIPRUDP: 10.157.8.35,5001,1,0,3131313131" = "11111" from 10.157.8.35:5001)
-    +MIPRTCP: <Socket_ID>,<Left>,<hex data>                              TCP data received (same encoding)
+    +MIPRUDP: <Source_IP>,<Source_Port>,<Socket_ID>,<Left>,<data>       UDP datagram received
+              (plain text because Step 1 sends AT+GTSET="IPRFMT",1; example
+               "+MIPRUDP: 217.160.51.223,2026,1,0,hello" = "hello" from 217.160.51.223:2026)
+    +MIPRTCP: <Socket_ID>,<Left>,<data>                                  TCP data received (same format)
     +MIPSTAT: <Socket_ID>,<status>                                       socket state change (e.g. closed by peer)
     +MQTTMSG: <Client id>,<QoS>,"<topic>","<payload>"                    MQTT message on a subscribed topic
               (the payload can also come on the next line, both forms are handled)
@@ -36,10 +36,13 @@ HEX_RE = re.compile(r"^(?:[0-9A-Fa-f]{2})+$")  # an even number of hex digits
 QUOTES = "\"'“”"  # straight and curly quotes (the Fibocom guide examples use curly quotes)
 
 
-def decode_data(data: str) -> tuple:
-    """Return (text, hex, size) for a received data field (hex encoded by default, raw as fallback)."""
+def decode_data(data: str, text_mode: bool = False) -> tuple:
+    """Return (text, hex, size) for a received data field.
+
+    text_mode=True: socket data with IPRFMT 1 (taken as is). Otherwise hex is decoded when it looks like hex.
+    """
     data = data.strip().strip(QUOTES)  # remove spaces and quotes around the field
-    if data and HEX_RE.match(data):  # hex encoded (AT+GTSET="IPRFMT",0)
+    if data and not text_mode and HEX_RE.match(data):  # hex encoded (AT+GTSET="IPRFMT",0)
         raw = bytes.fromhex(data)  # decode to bytes
         text = raw.decode("utf-8", errors="replace")  # best effort text
         printable = sum(ch.isprintable() or ch in "\r\n\t" for ch in text) >= 0.9 * max(1, len(text))  # mostly text?
@@ -85,7 +88,7 @@ class DownlinkMonitor:
         parts = match.group(1).split(",", 4)  # the data field may itself contain commas (raw mode)
         if len(parts) < 5:  # unexpected format: keep the raw line
             parts = ["?", "?", "?", "0", match.group(1)]  # still record it
-        text, hexdata, size = decode_data(parts[4])  # decode the payload
+        text, hexdata, size = decode_data(parts[4], text_mode=True)  # decode the payload
         self._store({"t": t, "kind": "UDP", "source": f"{parts[0].strip(QUOTES)}:{parts[1]}", "socket": parts[2],
                      "left": parts[3], "text": text, "hex": hexdata, "bytes": size, "raw": line})  # record it
 
@@ -94,7 +97,7 @@ class DownlinkMonitor:
         parts = match.group(1).split(",", 2)  # socket, left, data
         if len(parts) < 3:  # unexpected format
             parts = ["?", "0", match.group(1)]  # still record it
-        text, hexdata, size = decode_data(parts[2])  # decode the payload
+        text, hexdata, size = decode_data(parts[2], text_mode=True)  # decode the payload
         self._store({"t": t, "kind": "TCP", "source": f"socket {parts[0]}", "socket": parts[0], "left": parts[1],
                      "text": text, "hex": hexdata, "bytes": size, "raw": line})  # record it
 

@@ -34,7 +34,7 @@
   "udp_server_port": 2026,
   "udp_payload_text": "I am OptimPy sending test data",
   "udp_socket_id": 1,
-  "udp_local_port": 5001,
+  "udp_local_port": 0,
   "downlink_wait_s": 5.0,
   "mqtt_broker": "",
   "mqtt_port": 1883,

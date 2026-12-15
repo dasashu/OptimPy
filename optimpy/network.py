@@ -6,10 +6,11 @@ AT sequence used (Fibocom MTC TCP/UDP application guide V1.4 + TCP/UDP AT manual
                                          take the context id (cid) that has an IP allocated (else the first one)
     AT+MIPCALL?                       -> is the internal data call already up? "+MIPCALL: 1,<ip>" = yes, reuse it
     AT+MIPCALL=1,<cid>                -> OK, then async URC "+MIPCALL: <local IP>"  (data call on that context)
-    AT+MIPOPEN=<id>,<local port>,"<ip>",<port>,1 -> OK, then URC "+MIPOPEN: <id>,1"  (1 = UDP; guide V1.4 3.4.2)
-    AT+MIPSEND=<id>,"<hex data>"      -> "+MIPSEND: <id>,0,<free>" OK  (data stored in the socket buffer)
-    AT+MIPPUSH=<id>,"<ip>",<port>     -> "+MIPPUSH: <id>,0" OK         (datagram handed to the stack)
-    [receive window, cfg.downlink_wait_s] -> "+MIPRUDP: <ip>,<port>,<id>,<left>,<hex data>" if the server answers
+    (Step 1: AT+GTSET="IPRFMT",1      -> data received as plain text)
+    AT+MIPOPEN=<id>,,"<ip>",<port>,1  -> OK, then URC "+MIPOPEN: <id>,1"  (1 = UDP; local port empty unless udp_local_port)
+    AT+MIPSEND=<id>,<len>             -> ">" prompt, then exactly <len> bytes of text (no CR)
+                                      -> "+MIPPUSH: <id>,0" / "+MIPSEND: <id>,0,<free>" / OK  (0 = datagram sent)
+    [receive window, cfg.downlink_wait_s] -> "+MIPRUDP: <ip>,<port>,<id>,<left>,<text>" if the server answers
     AT+MIPCLOSE=<id>                  -> OK, then "+MIPCLOSE: <id>,0"
 MQTT (Fibocom MTC MQTT application guide V1.3 section 3.1 + MQTT AT manual V1.5):
     AT+MQTTUSER=<n>,"<user>","<password>","<ClientID>"   -> OK         (credentials, before every open)
@@ -133,17 +134,17 @@ def udp_send(at, socket_id: int, server_ip: str, server_port: int, payload: byte
         result["step"] = "MIPOPEN no +MIPOPEN: <id>,1"  # failure reason
         at.send(f"AT+MIPCLOSE={socket_id}", timeout=5, quiet_error=True)  # clean up anyway
         return result  # stop here
-    resp = at.send(f'AT+MIPSEND={socket_id},"{payload.hex().upper()}"', timeout=5)  # store data (hex encoded)
-    if not resp.ok:  # refused
-        result["step"] = f"MIPSEND {resp.final}"  # failure reason
-    else:  # data stored
-        resp = at.send(f'AT+MIPPUSH={socket_id},"{server_ip}",{server_port}', timeout=10)  # send the datagram now
-        line = resp.first("+MIPPUSH:")  # "+MIPPUSH: <id>,<status>[,<len>]"
-        result["ok"] = bool(resp.ok and line and line.split(":")[1].split(",")[1].strip() == "0")  # status 0 = success
-        result["step"] = "sent" if result["ok"] else f"MIPPUSH {resp.final} {line or ''}"  # outcome
-        result["sent_s"] = round(time.time() - t0, 3)  # time until the datagram was handed to the stack
-        if result["ok"] and before_close is not None:  # downlink receive window
-            before_close()  # socket still open: +MIPRUDP can arrive
+    resp = at.send_data(f"AT+MIPSEND={socket_id},{len(payload)}", payload, timeout=10)  # '>' prompt, then exactly <len> bytes
+    push = next((l for l in resp.lines if l.startswith("+MIPPUSH:")), None)  # "+MIPPUSH: <id>,0" = datagram sent
+    if push is None and resp.ok:  # the push status can come just after OK
+        m = at.wait_for(rf"^\+MIPPUSH:\s*{socket_id},\s*(\d+)", timeout=5, since=start)  # wait a little for it
+        push = m.group(0) if m else None  # line found
+    status = push.split(":")[1].split(",")[1].strip() if push and "," in push else ""  # <status>, 0 = success
+    result["ok"] = bool(resp.ok and status == "0")  # sent
+    result["step"] = "sent" if result["ok"] else f"MIPSEND {resp.final} {push or 'no +MIPPUSH'}"  # outcome
+    result["sent_s"] = round(time.time() - t0, 3)  # time until the datagram was handed to the stack
+    if result["ok"] and before_close is not None:  # downlink receive window
+        before_close()  # socket still open: +MIPRUDP can arrive
     at.send(f"AT+MIPCLOSE={socket_id}", timeout=5, quiet_error=True)  # close the socket (frees it for the next cycle)
     result["duration_s"] = round(time.time() - t0, 3)  # host-side duration of the transfer
     return result  # outcome

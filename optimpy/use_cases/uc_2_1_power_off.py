@@ -6,7 +6,7 @@ between reports behaves:
     2. Wait for "AT" -> OK, re-send non-NV common settings            phase "boot"
     3. Wait for +CEREG stat 1/5 (network attach)                      phase "attach"
     4. AT+CGDCONT? (cid, IP) then AT+MIPCALL=1,<cid> (data call)     phase "data_call"
-    5. AT+MIPOPEN / MIPSEND / MIPPUSH (UDP datagram)                   phase "udp_tx"
+    5. AT+MIPOPEN / MIPSEND=<id>,<len> + ">" data                    phase "udp_tx"
        wait up to downlink_wait_s for "+MIPRUDP: ..." (server reply)  phase "rx_wait", then AT+MIPCLOSE
     6. PPK2 DUT power OFF (ppk2_api toggle_DUT_power("OFF"))           phase "off"
     7. Stay off for cfg.off_time_s, then the next cycle starts.

@@ -108,7 +108,7 @@ AT+CPSMS=1,,,"11000010","00000011"         // only if PSM = yes: T3412 640 h (~1
                                            // if the module answers ERROR: retried with "01011111" (310 h)
 AT+CEDRXS=1,4,"0101","0001"                // only if eDRX = yes, Cat-M  (otherwise AT+CEDRXS=0)
 AT+CEDRXS=1,5,"0111","0011"                // only if eDRX = yes, NB-IoT
-AT+GTSET="IPRFMT",0                        // received UDP / TCP data reported as +MIPRUDP / +MIPRTCP with hex data
+AT+GTSET="IPRFMT",1                        // received UDP / TCP data reported as +MIPRUDP / +MIPRTCP in plain text
 AT+GTLPMMODE=2,1                           // DTR low = sleep allowed, DTR high = awake (MQ771, or LE270 with sleep_control dtr)
                                            // LE270 with ATS24 instead: AT+GTLPMMODE=0 then ATS24=2 (sleep after 2 s idle, no DTR)
 AT+CFUN=1
@@ -157,7 +157,7 @@ All settings live in one place, `optimpy/settings.py` (`OptimPyConfig`). Every m
 | `uc_2_5_psm_sleep.py` | DTR HIGH + 500 ms, `AT`, registration check with `AT+CEREG?` (local, no radio traffic), **DTR LOW**: T3324 then **PSM deep sleep** for 5 min, then repeats. No data: it measures the pure PSM floor and the cost of a DTR wake |
 
 Data call: `AT+CGDCONT?` shows the PDP contexts and the IP allocated; OptimPy takes the context id (cid) that has an IP (else the first one), checks `AT+MIPCALL?` and, if the call is not up, sends `AT+MIPCALL=1,<cid>`.
-UDP send: `AT+MIPOPEN=1,5001,"<ip>",<port>,1` (local port 5001, 1 = UDP, as in guide V1.4 section 3.4.2), then `AT+MIPSEND=1,"<hex>"`, then `AT+MIPPUSH=1,"<ip>",<port>`, then `AT+MIPCLOSE=1`. This follows the Fibocom TCP/UDP guide.
+UDP send: `AT+MIPOPEN=1,,"<ip>",<port>,1` (1 = UDP), then `AT+MIPSEND=1,<len>`, wait for the `>` prompt, write exactly `<len>` bytes of text, the module answers `+MIPPUSH: 1,0` / `+MIPSEND: 1,0,<free>` / `OK` (no separate MIPPUSH command), then `AT+MIPCLOSE=1`.
 MQTT send: `AT+MQTTUSER=1,"<user>","<password>","<ClientID>"`, `AT+MQTTOPEN=1,"<broker>",<port>,<clean>,<keepalive>`, `AT+MQTTPUB=1,"<topic>",<qos>,<retain>,"<message>"`, `AT+MQTTCLOSE=1`. This follows the Fibocom MQTT application guide (section 3.1) and the MQTT AT manual.
 DTR wake and sleep follow the Fibocom Sleep and Wakeup guide: GTLPMMODE=2,1, and a 500 ms wait after wake-up.
 
@@ -268,16 +268,16 @@ attach_and_send(cycle):
   phase "data_call" : AT+CGDCONT?  -> +CGDCONT: <cid>,"<type>","<APN>","<IP>"  take the cid with an IP (else the first)
                       AT+MIPCALL?  -> "+MIPCALL: 1,<ip>" means already up
                       otherwise AT+MIPCALL=1,<cid> -> OK -> wait for URC "+MIPCALL: <ip>"   [max 60 s]
-  phase "udp_tx"    : AT+MIPOPEN=1,5001,"<server>",<port>,1 -> OK -> URC "+MIPOPEN: 1,1"  (5001 = local port, 1 = UDP)
-                      AT+MIPSEND=1,"<payload hex>"         -> "+MIPSEND: 1,0,<free>" OK
-                      AT+MIPPUSH=1,"<server>",<port>       -> "+MIPPUSH: 1,0" OK         (0 = sent)
+  phase "udp_tx"    : AT+MIPOPEN=1,,"<server>",<port>,1    -> OK -> URC "+MIPOPEN: 1,1"   (1 = UDP)
+                      AT+MIPSEND=1,<len>                    -> ">"  then write <len> bytes of text (no CR)
+                                                            -> "+MIPPUSH: 1,0" "+MIPSEND: 1,0,<free>" OK  (0 = sent)
   phase "rx_wait"   : socket still open, wait up to downlink_wait_s (5 s) for "+MIPRUDP: ..." (section 8.3a)
                       AT+MIPCLOSE=1                         -> OK, "+MIPCLOSE: 1,0"
-                      cycle OK = MIPPUSH status 0
+                      cycle OK = +MIPPUSH status 0
 DTR wake          : DTR HIGH -> wait 500 ms -> "AT" must answer OK within 10 s
 DTR allow sleep   : DTR LOW
 ```
-Payload: `"I am OptimPy sending test data"` (UTF-8, sent as hex), configurable with `udp_payload_text` (`{cycle}` in the text becomes the cycle number).
+Payload: `"I am OptimPy sending test data"` (30 bytes, sent as plain text after the `>` prompt), configurable with `udp_payload_text` (`{cycle}` in the text becomes the cycle number).
 
 ### 8.3a Downlink: unsolicited indications from the server (`downlink.py`, `downlink_actions.py`)
 
@@ -285,8 +285,8 @@ The module reports data sent by the server as unsolicited result codes (URCs). O
 
 | URC | Meaning | What OptimPy does |
 |---|---|---|
-| `+MIPRUDP: <ip>,<port>,<socket>,<left>,<hex>` | UDP datagram received | hex decoded to text, printed, logged, reported |
-| `+MIPRTCP: <socket>,<left>,<hex>` | TCP data received | same |
+| `+MIPRUDP: <ip>,<port>,<socket>,<left>,<text>` | UDP datagram received (IPRFMT 1 = plain text) | printed, logged, reported |
+| `+MIPRTCP: <socket>,<left>,<text>` | TCP data received | same |
 | `+MQTTMSG: <n>,<qos>,"<topic>","<payload>"` | MQTT message on a subscribed topic (payload may also come on the next line) | same |
 | `+MQTTBREAK: <n>,<cause>` | MQTT connection lost (1 = server / ping, 2 = link down, 3 = not registered) | shown as an indication, added to the cycle notes |
 | `+MIPSTAT`, `+MQTTMSGI` | socket state change, buffered-mode notice | shown and reported |
@@ -307,10 +307,10 @@ UDP settings used in every cycle (Step 1 questions or the config JSON):
 |---|---|---|
 | `udp_server_ip` | `217.160.51.223` | IP of the UDP test server. A real run refuses to start if it is 0.0.0.0 |
 | `udp_server_port` | `2026` | UDP port of the server |
-| `udp_payload_text` | `I am OptimPy sending test data` | datagram content (30 bytes). Add `{cycle}` to include the cycle number. It is sent hex-encoded, so "I am OptimPy sending test data" becomes `4920616D204F7074696D50792073656E64696E6720746573742064617461` |
-| `udp_socket_id` | `1` | socket number used by MIPOPEN / MIPSEND / MIPPUSH / MIPCLOSE |
-| `udp_local_port` | `5001` | module source port in `AT+MIPOPEN` (guide 3.4.2 example). 0 = leave the field empty, the module picks one |
-| `downlink_wait_s` | `5` | seconds the socket stays open after MIPPUSH to receive the server reply (`+MIPRUDP`). 0 = close right away |
+| `udp_payload_text` | `I am OptimPy sending test data` | datagram content (30 bytes). Add `{cycle}` to include the cycle number. It is sent as plain text: `AT+MIPSEND=1,30`, then `I am OptimPy sending test data` after the `>` prompt |
+| `udp_socket_id` | `1` | socket number used by MIPOPEN / MIPSEND / MIPCLOSE |
+| `udp_local_port` | `0` | module source port in `AT+MIPOPEN`. 0 = field left empty (`AT+MIPOPEN=1,,...`), the module picks one |
+| `downlink_wait_s` | `5` | seconds the socket stays open after the send to receive the server reply (`+MIPRUDP`). 0 = close right away |
 
 **2.1 Power on, UDP, power off** (`uc_2_1_power_off.py`)
 ```
@@ -328,13 +328,13 @@ for cycle = 1..N:
         AT+MIPCALL?                  "+MIPCALL: 1,<ip>" = already up -> skip the next line
         AT+MIPCALL=1,<cid>           OK, then wait for URC "+MIPCALL: <local ip>"                          [max 60 s]
         ---- UDP datagram to udp_server_ip:udp_server_port ------------- phase "udp_tx"
-        AT+MIPOPEN=1,5001,"<udp_server_ip>",<udp_server_port>,1  OK, then URC "+MIPOPEN: 1,1"  (5001 local port, last 1 = UDP)
-        AT+MIPSEND=1,"<payload as hex>"                          "+MIPSEND: 1,0,<free buffer>"  OK
-        AT+MIPPUSH=1,"<udp_server_ip>",<udp_server_port>         "+MIPPUSH: 1,0"  OK   <- 0 = datagram sent
+        AT+MIPOPEN=1,,"<udp_server_ip>",<udp_server_port>,1      OK, then URC "+MIPOPEN: 1,1"  (last 1 = UDP)
+        AT+MIPSEND=1,<len>                                       ">" prompt
+        <payload text, exactly <len> bytes>                      "+MIPPUSH: 1,0"  "+MIPSEND: 1,0,<free>"  OK   <- 0 = sent
         ---- downlink receive window (socket still open) --------------- phase "rx_wait"
-        wait up to downlink_wait_s for URC "+MIPRUDP: <ip>,<port>,1,<left>,<hex>" -> decode, print, on_downlink()
+        wait up to downlink_wait_s for URC "+MIPRUDP: <ip>,<port>,1,<left>,<text>" ->, print, on_downlink()
         AT+MIPCLOSE=1                                            OK, then URC "+MIPCLOSE: 1,0"
-        cycle result = OK only if +MIPPUSH status is 0
+        cycle result = OK only if +MIPPUSH status is 0 (answer to the data)
         ---- power off ---------------------------------------------------- phase "off"
         PPK2 toggle_DUT_power("OFF") ; record 1 s of the off state ; end of cycle measurement
         wait off_time_s (not after the last cycle)
@@ -353,13 +353,13 @@ for cycle = 1..N:
         AT+MIPCALL?                  "+MIPCALL: 1,<ip>" = already up -> skip the next line
         AT+MIPCALL=1,<cid>           OK, then wait for URC "+MIPCALL: <local ip>"                          [max 60 s]
         ---- UDP datagram to udp_server_ip:udp_server_port ------------- phase "udp_tx"
-        AT+MIPOPEN=1,5001,"<udp_server_ip>",<udp_server_port>,1  OK, then URC "+MIPOPEN: 1,1"  (5001 local port, last 1 = UDP)
-        AT+MIPSEND=1,"<payload as hex>"                          "+MIPSEND: 1,0,<free buffer>"  OK
-        AT+MIPPUSH=1,"<udp_server_ip>",<udp_server_port>         "+MIPPUSH: 1,0"  OK   <- 0 = datagram sent
+        AT+MIPOPEN=1,,"<udp_server_ip>",<udp_server_port>,1      OK, then URC "+MIPOPEN: 1,1"  (last 1 = UDP)
+        AT+MIPSEND=1,<len>                                       ">" prompt
+        <payload text, exactly <len> bytes>                      "+MIPPUSH: 1,0"  "+MIPSEND: 1,0,<free>"  OK   <- 0 = sent
         ---- downlink receive window (socket still open) --------------- phase "rx_wait"
-        wait up to downlink_wait_s for URC "+MIPRUDP: <ip>,<port>,1,<left>,<hex>" -> decode, print, on_downlink()
+        wait up to downlink_wait_s for URC "+MIPRUDP: <ip>,<port>,1,<left>,<text>" ->, print, on_downlink()
         AT+MIPCLOSE=1                                            OK, then URC "+MIPCLOSE: 1,0"
-        cycle result = OK only if +MIPPUSH status is 0
+        cycle result = OK only if +MIPPUSH status is 0 (answer to the data)
         if +CEREG shows no Active-Time / Periodic-TAU: note "network did not grant PSM"
         ---- sleep -------------------------------------------------------- phase "sleep"
         DTR LOW
@@ -383,13 +383,13 @@ for cycle = 1..N:
         AT+MIPCALL?                  "+MIPCALL: 1,<ip>" = already up -> skip the next line
         AT+MIPCALL=1,<cid>           OK, then wait for URC "+MIPCALL: <local ip>"                          [max 60 s]
         ---- UDP datagram to udp_server_ip:udp_server_port ------------- phase "udp_tx"
-        AT+MIPOPEN=1,5001,"<udp_server_ip>",<udp_server_port>,1  OK, then URC "+MIPOPEN: 1,1"  (5001 local port, last 1 = UDP)
-        AT+MIPSEND=1,"<payload as hex>"                          "+MIPSEND: 1,0,<free buffer>"  OK
-        AT+MIPPUSH=1,"<udp_server_ip>",<udp_server_port>         "+MIPPUSH: 1,0"  OK   <- 0 = datagram sent
+        AT+MIPOPEN=1,,"<udp_server_ip>",<udp_server_port>,1      OK, then URC "+MIPOPEN: 1,1"  (last 1 = UDP)
+        AT+MIPSEND=1,<len>                                       ">" prompt
+        <payload text, exactly <len> bytes>                      "+MIPPUSH: 1,0"  "+MIPSEND: 1,0,<free>"  OK   <- 0 = sent
         ---- downlink receive window (socket still open) --------------- phase "rx_wait"
-        wait up to downlink_wait_s for URC "+MIPRUDP: <ip>,<port>,1,<left>,<hex>" -> decode, print, on_downlink()
+        wait up to downlink_wait_s for URC "+MIPRUDP: <ip>,<port>,1,<left>,<text>" ->, print, on_downlink()
         AT+MIPCLOSE=1                                            OK, then URC "+MIPCLOSE: 1,0"
-        cycle result = OK only if +MIPPUSH status is 0
+        cycle result = OK only if +MIPPUSH status is 0 (answer to the data)
         AT+CEDRXRDP                  "+CEDRXRDP: <AcT>,<requested>,<granted>,<PTW>"  -> granted eDRX in the report
         ---- sleep -------------------------------------------------------- phase "sleep"
         DTR LOW
@@ -469,13 +469,15 @@ TX   AT+MIPCALL?
 RX   +MIPCALL: 0
 TX   AT+MIPCALL=1,1
 URC  +MIPCALL: 10.45.0.12
-TX   AT+MIPOPEN=1,5001,"217.160.51.223",2026,1
+TX   AT+MIPOPEN=1,,"217.160.51.223",2026,1
 URC  +MIPOPEN: 1,1
-TX   AT+MIPSEND=1,"4920616D204F7074696D50792073656E64696E6720746573742064617461"
-RX   +MIPSEND: 1,0,2030
-TX   AT+MIPPUSH=1,"217.160.51.223",2026
+TX   AT+MIPSEND=1,30
+RX   >
+TX   > I am OptimPy sending test data
 RX   +MIPPUSH: 1,0
-URC  +MIPRUDP: 217.160.51.223,2026,1,0,41434B204920616D204F7074696D50792073656E64696E6720746573742064617461
+RX   +MIPSEND: 1,0,2048
+RX   OK
+URC  +MIPRUDP: 217.160.51.223,2026,1,0,ACK I am OptimPy sending test data
 DL   [DOWNLINK UDP] from 217.160.51.223:2026 (34 bytes): ACK I am OptimPy sending test data
 TX   AT+MIPCLOSE=1
 URC  +MIPCLOSE: 1,0

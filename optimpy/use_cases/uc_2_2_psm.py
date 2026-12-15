@@ -16,8 +16,7 @@ UDP send in every cycle (network.py, called through base.attach_and_send):
     AT+CEREG?                                   until stat 1 / 5 (registered)
     AT+CGDCONT? / MIPCALL? / MIPCALL=1,<cid>    data call, wait for "+MIPCALL: <ip>"
     AT+MIPOPEN=1,,"<udp_server_ip>",<port>,1    UDP socket, wait for "+MIPOPEN: 1,1"
-    AT+MIPSEND=1,"<payload hex>"                payload into the socket buffer
-    AT+MIPPUSH=1,"<udp_server_ip>",<port>       datagram sent, "+MIPPUSH: 1,0" = success
+    AT+MIPSEND=1,<len> -> ">" -> <text>         datagram sent, "+MIPPUSH: 1,0" = success
     [receive window]                            up to downlink_wait_s for "+MIPRUDP: ..." (server reply)
     AT+MIPCLOSE=1                               socket closed
 """

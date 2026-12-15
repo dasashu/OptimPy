@@ -114,7 +114,8 @@ class FakeModuleSerial:
         self._lock = threading.Lock()  # protects _out
         self._dtr = False  # pyserial dtr attribute (False = de-asserted = pin HIGH)
         self.timeout = 0.05  # same read timeout as the real port
-        self._udp_payload = {}  # socket id -> hex data of the last AT+MIPSEND (echoed back as the "server reply")
+        self._pending_send = None  # (socket id, expected length, bytes so far) after the '>' prompt
+        self._udp_dest = {}  # socket id -> (server ip, port) from AT+MIPOPEN
         self._mqtt_sub = {}  # client number -> subscribed topic (downlink)
         self._downlinks = 0  # number of simulated downlink messages sent (alternates the MQTT content)
 
@@ -165,6 +166,16 @@ class FakeModuleSerial:
 
     def write(self, data: bytes) -> int:
         """Receive a command from the host and schedule the answer."""
+        if self._pending_send is not None:  # bytes after the '>' prompt: the datagram content
+            with self.world.lock:  # consistent state
+                sid, size, buf = self._pending_send  # current send
+                buf += data  # collect
+                if len(buf) < size:  # not complete yet
+                    self._pending_send = (sid, size, buf)  # wait for more
+                    return len(data)  # stored
+                self._pending_send = None  # complete
+                self._datagram(sid, buf[:size])  # send it
+            return len(data)  # bytes "written"
         cmd = data.decode(errors="replace").strip()  # command text
         w = self.world  # short name
         with w.lock:  # consistent state
@@ -179,6 +190,20 @@ class FakeModuleSerial:
             w.last_uart = now  # traffic restarts the idle timer
             self._answer(cmd)  # build the answer
         return len(data)  # bytes "written"
+
+    def _datagram(self, sid: str, payload: bytes) -> None:
+        """Data after the prompt: datagram sent at once (+MIPPUSH), simulated echo server replies in text."""
+        w = self.world  # short name
+        w.last_uart = time.time()  # UART traffic
+        w.tx_until = time.time() + 0.35  # TX burst
+        w.touch()  # radio activity
+        self._emit(f"+MIPPUSH: {sid},0")  # 0 = sent
+        self._emit(f"+MIPSEND: {sid},0,2048", 0.03)  # free buffer
+        self._emit("OK", 0.04)  # final result
+        ip, port = self._udp_dest.get(sid, ("0.0.0.0", "0"))  # source of the reply
+        reply = "ACK " + payload.decode("utf-8", errors="replace")  # simulated echo server (IPRFMT 1 = plain text)
+        self._emit(f"+MIPRUDP: {ip},{port},{sid},0,{reply}", 0.6)  # downlink datagram ~0.6 s later
+        w.last_activity = time.time() + 0.6  # radio busy until the reply
 
     def _answer(self, cmd: str) -> None:
         """Answer one command (caller holds the world lock)."""
@@ -227,25 +252,18 @@ class FakeModuleSerial:
             self._emit(f"+MIPCALL: {w.ip}", 0.6)  # async URC with the IP
         elif up.startswith("AT+MIPOPEN="):  # socket open
             sid = re.match(r"AT\+MIPOPEN=(\d+)", up).group(1)  # socket id
+            dest = re.search(r'"([^"]+)",(\d+)', cmd)  # server ip and port
+            self._udp_dest[sid] = (dest.group(1), dest.group(2)) if dest else ("0.0.0.0", "0")  # for the reply
             self._emit("OK")  # accepted
             self._emit(f"+MIPOPEN: {sid},1", 0.2)  # socket active
-        elif up.startswith("AT+MIPSEND="):  # store data
-            sid = re.match(r"AT\+MIPSEND=(\d+)", up).group(1)  # socket id
-            hexdata = re.search(r'"([0-9A-F]*)"', up)  # hex payload
-            self._udp_payload[sid] = hexdata.group(1) if hexdata else ""  # remember it for the echo
-            self._emit(f"+MIPSEND: {sid},0,2030")  # buffer status
-            self._emit("OK", 0.03)  # final result
-        elif up.startswith("AT+MIPPUSH="):  # send datagram
-            sid = re.match(r"AT\+MIPPUSH=(\d+)", up).group(1)  # socket id
-            w.tx_until = time.time() + 0.35  # TX burst
-            w.touch()  # radio activity
-            self._emit(f"+MIPPUSH: {sid},0")  # status 0 = success
-            self._emit("OK", 0.03)  # final result
-            dest = re.search(r'"([^"]+)",(\d+)', cmd)  # server ip and port
-            ip, port = (dest.group(1), dest.group(2)) if dest else ("0.0.0.0", "0")  # source of the reply
-            reply = b"ACK ".hex().upper() + self._udp_payload.get(sid, "")  # simulated echo server: "ACK " + payload
-            self._emit(f"+MIPRUDP: {ip},{port},{sid},0,{reply}", 0.6)  # downlink datagram ~0.6 s later (round trip)
-            w.last_activity = time.time() + 0.6  # radio busy until the reply
+        elif up.startswith("AT+MIPSEND="):  # AT+MIPSEND=<id>,<len>: '>' prompt, then <len> raw bytes
+            m = re.match(r"AT\+MIPSEND=(\d+),(\d+)", up)  # socket id, length
+            if not m:  # unsupported form
+                self._emit("ERROR")  # refused
+                return  # done
+            self._pending_send = (m.group(1), int(m.group(2)), b"")  # waiting for the data
+            with self._lock:  # prompt without CR LF
+                self._out.append((time.time() + 0.02, b"\r\n> "))  # data prompt
         elif up.startswith("AT+MIPCLOSE="):  # close socket
             sid = re.match(r"AT\+MIPCLOSE=(\d+)", up).group(1)  # socket id
             self._emit("OK")  # accepted

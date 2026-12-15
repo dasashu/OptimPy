@@ -18,7 +18,7 @@ The sequence is exactly the one requested, in this order:
     [eDRX yes] AT+CEDRXS=1,4,"0101","0001"            Cat-M: 81.92 s cycle (+ PTW nibble)
                AT+CEDRXS=1,5,"0111","0011"            NB-IoT: 122.88 s cycle, 10.24 s PTW
     [eDRX no]  AT+CEDRXS=0                             make sure eDRX from an earlier test is off
-    AT+GTSET="IPRFMT",0              received socket data reported as +MIPRUDP / +MIPRTCP with hex data (downlink)
+    AT+GTSET="IPRFMT",1              received socket data reported as +MIPRUDP / +MIPRTCP in plain text (downlink)
     AT+GTLPMMODE=2,1                 DTR pin controls UART sleep (MQ771; LE270 with sleep_control=dtr)
     [LE270 ats24] AT+GTLPMMODE=0 + ATS24=2   UART sleeps after 2 s without traffic, no DTR needed (DTR low = sleep allowed, high = awake)
     AT+CFUN=1                        full functionality: the module attaches to the network
@@ -79,7 +79,7 @@ def common_settings(cfg) -> list:
             items.append(ATSetting(f"eDRX {rat} (CEDRXS)", alts, query="AT+CEDRXS?"))  # stored in NV
     else:  # eDRX = no
         items.append(ATSetting("eDRX off (CEDRXS)", ["AT+CEDRXS=0"], tolerated=True, query="AT+CEDRXS?"))  # clear any old NV value
-    items.append(ATSetting("Downlink data format hex (GTSET IPRFMT)", ['AT+GTSET="IPRFMT",0'], tolerated=True, persistent=False))  # +MIPRUDP data hex encoded
+    items.append(ATSetting("Received data as plain text (GTSET IPRFMT)", ['AT+GTSET="IPRFMT",1'], tolerated=True, persistent=False))  # +MIPRUDP data as text
     if cfg.uses_ats24():  # LE270 auto mode (Fibocom sleep guide table 4 "Auto mode": AT+GTLPMMODE=0 + ATS24=<s>)
         items.append(ATSetting("UART sleep by idle timer (GTLPMMODE=0)", ["AT+GTLPMMODE=0"], persistent=False, query="AT+GTLPMMODE?"))  # ATS24 only works with main_mode 0
         items.append(ATSetting(f"Auto sleep after {cfg.ats24_idle_s} s idle (ATS24)", [f"ATS24={cfg.ats24_idle_s}"], persistent=False, query="ATS24?"))  # not kept at power down (LE manual 5.1)

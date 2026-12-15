@@ -160,7 +160,7 @@ class OptimPyConfig:
     udp_server_port: int = 2026  # UDP port of the test server
     udp_payload_text: str = "I am OptimPy sending test data"  # text sent in each datagram ({cycle} may be added: replaced by the cycle number)
     udp_socket_id: int = 1  # +MIPOPEN socket id (1..6)
-    udp_local_port: int = 5001  # +MIPOPEN source (local) port, as in Fibocom guide 3.4.2; 0 = empty, module picks one
+    udp_local_port: int = 0  # +MIPOPEN source (local) port; 0 = field left empty (AT+MIPOPEN=1,,"ip",port,1), module picks one
     # Downlink (server -> module): receive window kept open after every uplink, before the socket / MQTT close
     downlink_wait_s: float = 5.0  # seconds to wait for a UDP reply (+MIPRUDP) or MQTT message (+MQTTMSG); 0 = no window
 

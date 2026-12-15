@@ -203,6 +203,9 @@ class ATClient:
                 text = raw.decode("utf-8", errors="replace").strip()  # decode, tolerate binary noise
                 if text:  # ignore empty lines (modules send CR LF before and after responses)
                     self._dispatch(text)  # handle the line
+            if self._rx_buffer.strip() == b">":  # data prompt of AT+MIPSEND=<id>,<len>: no line terminator follows
+                self._rx_buffer = b""  # consume it
+                self._dispatch(">")  # hand it to send_data()
 
     def _dispatch(self, text: str) -> None:
         """Store a received line in the history and hand it to a waiting send()."""
@@ -279,6 +282,80 @@ class ATClient:
                 self.stats["errors"] += 1  # count it
                 self.failed_commands.append((command, resp.final))  # remember it for the report
             return resp  # hand back the result
+
+    def send_data(self, command: str, data: bytes, timeout: float = 10.0, prompt_timeout: float = 5.0) -> ATResponse:
+        """Send a command that answers with the '>' prompt, then the raw data bytes (e.g. AT+MIPSEND=1,11 then 'hello world').
+
+        Returns the response collected after the data (e.g. +MIPPUSH: 1,0 / +MIPSEND: 1,0,2048 / OK).
+        """
+        with self._cmd_lock:  # one command at a time
+            with self._lines_cv:  # reset the pending line list
+                self._lines.clear()  # forget lines received before this command
+            self._wake_if_idle()  # ATS24 mode: wake the UART first
+            resp = ATResponse(command=command, t_start=time.time())  # result object
+            self.log("TX", command)  # log the command
+            try:
+                self.ser.write((command + "\r").encode("ascii"))  # command first
+                self._last_traffic = time.time()  # restart the idle timer
+            except Exception as exc:  # port gone
+                self.log("INFO", f"Write failed ({exc})")  # record it
+                resp.final = "NO PORT"  # not OK
+                return resp  # give up
+            self.stats["commands"] += 1  # count it
+            got_prompt = False  # '>' seen?
+            deadline = time.time() + prompt_timeout  # time allowed for the prompt
+            while not got_prompt:  # wait for '>' (or an error)
+                with self._lines_cv:  # access the pending list
+                    if not self._lines:  # nothing yet
+                        remaining = deadline - time.time()  # time left
+                        if remaining <= 0:  # no prompt
+                            break  # leave
+                        self._lines_cv.wait(timeout=min(remaining, 0.2))  # sleep until a line arrives
+                        continue  # check again
+                    line = self._lines.pop(0)  # oldest line
+                if line == command:  # echo
+                    continue  # skip
+                if line.startswith(">"):  # data prompt
+                    got_prompt = True  # send the data now
+                elif line.startswith(FINAL_ERROR_PREFIXES):  # refused
+                    resp.final = line  # store
+                    break  # stop
+                else:  # some other line
+                    resp.lines.append(line)  # keep it
+            if not got_prompt:  # no prompt: do not send the data
+                resp.final = resp.final or "NO PROMPT"  # reason
+                self.stats["errors"] += 1  # count it
+                self.failed_commands.append((command, resp.final))  # for the report
+                self.log("INFO", f"No '>' prompt after {command} ({resp.final})")  # log it
+                return resp  # give up
+            self.log("TX", "> " + data.decode("utf-8", errors="replace"))  # the data written after the prompt
+            self.ser.write(data)  # exactly <len> bytes, no CR
+            self._last_traffic = time.time()  # restart the idle timer
+            deadline = time.time() + timeout  # time allowed for the final result
+            while True:  # collect until OK / ERROR
+                with self._lines_cv:  # access the pending list
+                    if not self._lines:  # nothing new
+                        remaining = deadline - time.time()  # time left
+                        if remaining <= 0:  # timed out
+                            break  # leave
+                        self._lines_cv.wait(timeout=min(remaining, 0.2))  # sleep
+                        continue  # check again
+                    line = self._lines.pop(0)  # oldest line
+                if line in FINAL_OK:  # success
+                    resp.ok, resp.final = True, line  # store
+                    break  # done
+                if line.startswith(FINAL_ERROR_PREFIXES):  # failure
+                    resp.final = line  # store
+                    break  # done
+                resp.lines.append(line)  # +MIPPUSH / +MIPSEND lines
+            resp.duration_s = time.time() - resp.t_start  # duration
+            if not resp.final:  # timeout
+                resp.final = "TIMEOUT"  # mark it
+                self.stats["timeouts"] += 1  # count it
+            if not resp.ok:  # failure
+                self.stats["errors"] += 1  # count it
+                self.failed_commands.append((command, resp.final))  # for the report
+            return resp  # result
 
     def wait_for(self, pattern: str, timeout: float, since: float | None = None) -> re.Match | None:
         """Wait until a received line matches the regex pattern (searching lines received after 'since')."""
