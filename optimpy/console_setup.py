@@ -65,6 +65,15 @@ def ask_step0(cfg: OptimPyConfig) -> None:
     cfg.ppk2_port = ask("PPK2 port (Enter = auto-detect)", cfg.ppk2_port or "auto")  # PPK2 COM port
     if cfg.ppk2_port.lower() == "auto":  # auto-detect requested
         cfg.ppk2_port = ""  # empty = auto-detect
+    print("  Who drives the module DTR pin? (the PPK2 D0 input can only READ it, it cannot drive it)")  # explain
+    print("   1) DTR line of the AT port USB-UART (ADP / EVB board routes it to MAIN_DTR)")  # backend 1
+    print("   2) a separate USB-UART adapter: its DTR or RTS pin wired to MAIN_DTR (1.8 V level)")  # backend 2
+    print("   3) manual: I move a jumper / switch when asked")  # backend 3
+    current = {"uart_dtr": "1", "aux_serial": "2", "manual": "3"}.get(cfg.dtr_backend, "1")  # default answer
+    cfg.dtr_backend = {"1": "uart_dtr", "2": "aux_serial", "3": "manual"}[ask("  DTR driver", current, choices=["1", "2", "3"])]  # backend
+    if cfg.dtr_backend == "aux_serial":  # extra adapter: which port and which line
+        cfg.dtr_aux_port = normalise_port(ask("  DTR adapter port: number from the list or name (e.g. COM9)", cfg.dtr_aux_port or None), ports)  # adapter port
+        cfg.dtr_aux_line = ask("  Adapter output wired to MAIN_DTR", cfg.dtr_aux_line, choices=["dtr", "rts"]).lower()  # DTR or RTS pin
     cfg.ppk2_source_mv = ask("PPK2 supply voltage to the module VBAT in mV (800-5000)", cfg.ppk2_source_mv, cast=int)  # VOUT
     if not 800 <= cfg.ppk2_source_mv <= 5000:  # outside the PPK2 source-meter range
         print("  PPK2 range is 800-5000 mV, using 3800 mV")  # warn

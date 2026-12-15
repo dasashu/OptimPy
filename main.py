@@ -26,7 +26,7 @@ from optimpy import ui  # console colours (Fibocom palette)
 
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))  # OptimPy project folder (logs are saved here, wherever VS Code starts)
 from optimpy.settings import OptimPyConfig, encode_rrc_release  # configuration object + GTRRCREL encoding
-from optimpy.console_setup import ask_step0, ask_step1, list_serial_ports  # interactive questions + port list
+from optimpy.console_setup import ask_step0, ask_step1, ask_yes_no, list_serial_ports  # interactive questions + port list
 from optimpy.at_client import ATClient  # AT driver with logging
 from optimpy.ppk2_controller import PPK2Controller  # PPK2 power + measurement
 from optimpy.dtr_control import DtrController  # DTR wake / sleep
@@ -50,6 +50,7 @@ def parse_args():
 def main() -> int:
     """Run OptimPy. Returns the process exit code."""
     args = parse_args()  # read options
+    ui.install_safe_print()  # console lines from several threads never run into each other
     print(ui.banner(__version__))  # coloured OptimPy banner (Fibocom blue)
     started = time.time()  # run start time
     stamp = time.strftime("%Y%m%d_%H%M%S")  # date-time of the run, used in every file / folder name
@@ -86,11 +87,13 @@ def main() -> int:
         world = SimWorld()  # shared state
         serial_factory = lambda: FakeModuleSerial(world, cfg.module)  # fake UART
         sim_ppk = SimPPK2(world)  # fake PPK2
-    at = ATClient(cfg.module_port, os.path.join(args.logs, f"pending_{stamp}_at_log.txt"), baudrate=115200, serial_factory=serial_factory)  # AT log starts here until the use case is known
+    at = ATClient(cfg.module_port, os.path.join(args.logs, f"pending_{stamp}_{os.getpid()}_at_log.txt"), baudrate=115200, serial_factory=serial_factory)  # AT log starts here until the use case is known
     run_dir = None  # logs/UC<usecase>_<datetime>/ - created once the use case is chosen in Step 1
     ppk = PPK2Controller(cfg.ppk2_port, cfg.ppk2_source_mv, dtr_channel=cfg.ppk2_dtr_channel, simulator=sim_ppk)  # PPK2 wrapper
     downlink = DownlinkMonitor(at, ppk)  # listens to every unsolicited downlink indication for the whole run
-    dtr = DtrController(at, cfg.dtr_backend, cfg.dtr_inverted_by_board, ppk2=ppk, settle_s=cfg.wake_settle_s)  # DTR control
+    backend = "uart_dtr" if (cfg.simulate and cfg.dtr_backend == "aux_serial") else cfg.dtr_backend  # the simulator only models the AT port DTR
+    dtr = DtrController(at, backend, cfg.dtr_inverted_by_board, ppk2=ppk, settle_s=cfg.wake_settle_s,
+                        aux_port=cfg.dtr_aux_port, aux_line=cfg.dtr_aux_line, log=print)  # DTR control (D0 only reads it back)
     stop = threading.Event()  # Ctrl+C flag
     results = []  # use case results
     config_summary = {"commands": []}  # Step 1 answers
@@ -108,6 +111,11 @@ def main() -> int:
             print("  - 'Access is denied' / 'PermissionError' = another program (Tera Term, QCOM, PuTTY, a previous OptimPy) has the port open: close it.")  # hint 2
             print("  - Ports present now: " + (", ".join(d for d, _ in list_serial_ports()) or "none"))  # what Windows sees
             return 2  # exit code 2 = module port not available
+        try:
+            dtr.open()  # extra DTR adapter (backend aux_serial); nothing for the other backends
+        except Exception as exc:  # adapter missing / busy
+            print(ui.bad("ERROR: ") + f"cannot open the DTR adapter {cfg.dtr_aux_port}: {exc}")  # explain
+            return 2  # exit code 2 = hardware not available
         dtr.wake()  # DTR HIGH so the module UART is awake
 
         # -------------------------------------------------------- Step 1: questions + AT configuration
@@ -129,11 +137,23 @@ def main() -> int:
             world.rrc_release_s = encode_rrc_release(cfg.module, cfg.rrc_release_s)[1]  # real seconds after encoding
         print("\nWaiting for the module to answer AT ...")  # progress
         if not at.ping(cfg.boot_timeout_s):  # module silent
-            print("ERROR: module does not answer on", cfg.module_port)  # error
+            print(ui.bad("ERROR: ") + f"module does not answer AT on {cfg.module_port}")  # error
+            print("  - Wrong COM port, or the module is not powered (PPK2 VOUT to VBAT).")  # hint 1
+            print("  - If AT+GTLPMMODE=2,1 is stored from an earlier run and MAIN_DTR is LOW (it has a pull-down: a pin")  # hint 2
+            print("    only wired to the PPK2 D0 is LOW), the UART sleeps. DTR must be driven HIGH by the USB-UART / adapter.")  # hint 2b
+            level = ppk.dtr_level_after(time.time() - 1.0)  # what D0 sees now
+            if level is not None:  # PPK2 logic data available
+                print(f"  - PPK2 D{cfg.ppk2_dtr_channel} reads DTR {'HIGH' if level else 'LOW'} right now.")  # live evidence
             return 2  # exit code 2 = no module
         config_summary = run_initial_configuration(at, cfg)  # Step 1 AT sequence (once)
         if not config_summary["ok"]:  # something failed
             print("WARNING: some configuration commands failed - see the AT log; continuing")  # warn
+        if cfg.dtr_self_test and cfg.use_case != "2.1":  # sleep use cases depend on DTR (2.1 keeps DTR HIGH and cuts power)
+            if not dtr.self_test():  # DTR does not control the module: sleep results would be meaningless
+                if args.config or not ask_yes_no("DTR does not control the module, so it will not sleep. Continue anyway?", False):  # config run stops; operator decides otherwise
+                    print(ui.bad("Stopped: ") + "fix the DTR drive (see the message above), or set \"dtr_self_test\": false to run anyway.")  # how to continue
+                    return 4  # exit code 4 = DTR not working
+        config_summary["dtr_notes"] = dtr.notes  # self-test and D0 findings for the report
 
         # -------------------------------------------------------- Step 2: use case in a worker thread
         uc = REGISTRY[cfg.use_case]  # selected use case file
@@ -161,6 +181,7 @@ def main() -> int:
         except Exception as exc:  # PPK2 lost
             print("PPK2 stop failed:", exc)  # report
         ppk.close()  # power off the module and release the PPK2
+        dtr.close()  # release the extra DTR adapter (if any)
         at.close()  # close the UART and the AT log
     if run_dir is None:  # stopped before Step 1 finished
         print(f"Run stopped early. AT log: {os.path.abspath(at.log_path)}")  # the log is still kept

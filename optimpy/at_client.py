@@ -64,6 +64,7 @@ class ATClient:
         self._rx_buffer = b""  # bytes received but not yet terminated by CR/LF
         self.stats = {"commands": 0, "errors": 0, "timeouts": 0}  # counters shown in the HTML report
         self.failed_commands = []  # list of (command, final) for commands that did not return OK
+        self._muted = False  # True while ping() retries (keeps the console readable; the file log is complete)
         self._dtr_value = None  # last DTR value requested (re-applied when the port is reopened)
         self._urc_handlers = []  # list of (compiled regex, callback) for unsolicited lines (downlink data, MQTT, ...)
 
@@ -173,8 +174,8 @@ class ATClient:
             if self._log_fh:  # log file is open
                 self._log_fh.write(line + "\n")  # write the line
                 self._log_fh.flush()  # flush so the file is complete even after a crash
-        if self.echo_console:  # console echo enabled
-            print(ui.at_line(direction.strip(), line))  # show it to the operator, coloured by direction
+        if self.echo_console and not self._muted:  # console echo enabled
+            print(ui.at_line(direction.strip(), ui.console_at(now, direction.strip(), text)))  # short console form, coloured by direction
 
     # ------------------------------------------------------------------ reader thread
     def _reader_loop(self) -> None:
@@ -296,8 +297,19 @@ class ATClient:
     def ping(self, timeout: float = 30.0) -> bool:
         """Send 'AT' every second until OK or timeout (used after power on / wake up)."""
         deadline = time.time() + timeout  # absolute timeout
-        while time.time() < deadline:  # keep trying
-            if self.send("AT", timeout=1.0, quiet_error=True).ok:  # module answered OK
-                return True  # module ready
-            time.sleep(0.5)  # short pause before the next attempt
-        return False  # module never answered
+        tries = 0  # attempts so far
+        try:
+            while time.time() < deadline:  # keep trying
+                tries += 1  # one more attempt
+                ok = self.send("AT", timeout=1.0, quiet_error=True).ok  # module answered OK?
+                if ok:  # module ready
+                    if tries > 1 and self.echo_console:  # retries were hidden: say how long it took
+                        print(ui.at_line("INFO", ui.console_at(time.time(), "INFO", f"module answered after {tries} AT attempts")))  # summary line
+                    return True  # done
+                if tries == 1 and self.echo_console:  # first miss: explain the silence that follows
+                    print(ui.at_line("INFO", ui.console_at(time.time(), "INFO", f"waiting for the module (AT every ~1.5 s, max {timeout:.0f} s) ...")))  # one line
+                self._muted = True  # hide the next retries on the console (still in the file log)
+                time.sleep(0.5)  # short pause before the next attempt
+            return False  # module never answered
+        finally:
+            self._muted = False  # console echo back to normal

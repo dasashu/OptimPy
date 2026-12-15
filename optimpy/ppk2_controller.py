@@ -134,6 +134,8 @@ class PPK2Controller:
         self.run_sum_ua = 0.0  # sum of every sample of the whole run (cycles and set-up)
         self.run_samples = 0  # sample count of the whole run
         self.dut_powered = False  # current state of the PPK2 DUT power switch
+        self._last_bits = None  # logic bits of the newest bin (D0..D7)
+        self._last_bits_t = 0.0  # host time when that bin was stored
 
     # ------------------------------------------------------------------ connection
     def connect(self) -> None:
@@ -263,6 +265,7 @@ class PPK2Controller:
     def _add_bin(self, avg_ua: float, max_ua: float, bits: int, n: int) -> None:
         """Add one finished bin to the run, cycle and phase statistics."""
         with self._lock:  # protect shared data
+            self._last_bits, self._last_bits_t = bits, time.time()  # newest logic state (used to check DTR on D0)
             self._t_samples += n  # advance the PPK2 time base
             s = avg_ua * n  # sum of the samples in the bin
             self.run_sum_ua += s  # whole-run total
@@ -283,6 +286,21 @@ class PPK2Controller:
     def _now_rel(self) -> float:
         """Current PPK2 time relative to the cycle start (seconds). Caller holds the lock."""
         return (self._t_samples - self._cycle_t0) / SAMPLE_RATE_HZ  # sample-count based time
+
+    def dtr_level_after(self, t_set: float, timeout: float = 1.5):
+        """Level seen on the DTR logic input (D0 by default) in a bin stored after t_set.
+
+        Returns True (high), False (low) or None (no logic data arrived in time, e.g. PPK2 not streaming).
+        The 0.1 s margin skips bins that were already in the USB pipeline when DTR changed.
+        """
+        deadline = time.time() + timeout  # give the stream time to deliver fresh samples
+        while time.time() < deadline:  # poll
+            with self._lock:  # read consistently
+                bits, t = self._last_bits, self._last_bits_t  # newest bin
+            if bits is not None and t > t_set + 0.1:  # fresh enough
+                return bool((bits >> self.dtr_channel) & 1)  # the DTR channel bit
+            time.sleep(0.05)  # wait a little
+        return None  # unknown
 
     def begin_cycle(self, index: int) -> None:
         """Start recording a new cycle."""

@@ -28,10 +28,20 @@ Step 3  write the HTML summary + CSV + full AT log, and open the report in the b
 |---|---|
 | PPK2 USB "DATA/POWER" to PC | PPK2 control and measurement (own COM port) |
 | PPK2 **VOUT** to ADP board **VBAT** (remove the ADP VBAT jumper / own supply), **GND** to GND | PPK2 supplies the module and measures its current (source-meter mode) |
-| ADP board USB-UART (MAIN_UART) to PC | AT commands at 115200 8N1. The **DTR** line of this port drives the module DTR |
-| PPK2 logic input **D0** to the module DTR test point, PPK2 GND to GND | Records the DTR level on the same time base as the current |
+| ADP board USB-UART (MAIN_UART) to PC | AT commands at 115200 8N1 |
+| **Something that DRIVES MAIN_DTR** (see below) | Puts the module to sleep (DTR LOW) and wakes it (DTR HIGH) |
+| PPK2 logic input **D0** to the module DTR pin, PPK2 GND to GND | **Reads** the DTR level on the same time base as the current, and lets OptimPy check every change |
 
-> **Note on the PPK2 GPIO:** the PPK2 logic port (D0 to D7) is input only. It cannot drive a pin. That is why OptimPy drives DTR with the DTR line of the module's USB-UART (`pyserial ser.dtr`), which Fibocom ADP/EVB boards route through their level shifter to the module DTR. D0 then records the real pin level, so the report shows that the wake and sleep signals happened when they should. MQ771 MAIN_DTR is a **1.8 V** input, so never drive it with 3.3 V directly. If your board does not route the UART DTR, set `"dtr_backend": "manual"` and OptimPy will ask you to move DTR by hand.
+> **Important: the PPK2 cannot drive DTR.** The PPK2 logic port D0 to D7 is input only (Nordic PPK2 user guide: "D0-D7 digital input pins"). A wire from D0 to DTR lets OptimPy *see* the pin, not *change* it. MQ771 MAIN_DTR is a 1.8 V input with an internal **pull-down**, so a pin that only goes to D0 stays LOW. With `AT+GTLPMMODE=2,1` that means "sleep": the UART goes idle and AT gets no answer.
+>
+> Pick one DTR driver (Step 0 asks; config key `dtr_backend`):
+> 1. `uart_dtr`: the DTR line of the AT port USB-UART, if your ADP / EVB board routes it (through its level shifter) to MAIN_DTR.
+> 2. `aux_serial`: a small separate USB-UART adapter used only as a switch. Wire its **DTR** (or **RTS**) output to MAIN_DTR at **1.8 V** (a 1.8 V FTDI cable, or a 3.3 V adapter through a level shifter or divider), GND to GND. Set `dtr_aux_port` (e.g. `COM9`) and `dtr_aux_line` (`dtr` or `rts`).
+> 3. `manual`: OptimPy asks you to move a jumper or switch and press Enter.
+>
+> Keep D0 on MAIN_DTR in every case. After each DTR change OptimPy reads D0 and warns if the pin did not follow. Before the first cycle it runs a **DTR self-test**: DTR LOW must silence the UART, DTR HIGH must wake it. If that fails, it stops with the reason (exit code 4), because sleep results would be meaningless. Set `"dtr_self_test": false` to skip it.
+>
+> If a previous run stored `AT+GTLPMMODE=2,1` and DTR is LOW, the module will not answer at all. Drive DTR HIGH first.
 
 ## 2. Install (Windows, VS Code)
 
@@ -174,7 +184,8 @@ The report has a navy-to-Fibocom-blue header with the wave shape from the Fiboco
 ## 7. Assumptions and points to check (please read)
 
 * **UDP server:** `udp_server_ip` defaults to the test server `217.160.51.223`, port `2026`. Change both in Step 1 or the config file to use another server. Step 1 will not accept 0.0.0.0, and a run from a config file with 0.0.0.0 stops with exit code 3.
-* **DTR polarity:** a USB-UART pulls its TTL DTR pin **low** when DTR is asserted. OptimPy assumes this (`dtr_inverted_by_board: false`). If the D0 trace in the report shows the opposite of what you expect, set it to `true`.
+* **DTR polarity:** a USB-UART pulls its TTL DTR / RTS pin **low** when the line is asserted. OptimPy assumes this (`dtr_inverted_by_board: false`). If OptimPy warns that D0 reads the opposite level, set it to `true`.
+* **Console:** the screen shows a short form of the AT traffic (`hh:mm:ss.mmm >> command`, `<< answer`, `<* unsolicited`, `-- info`, `## downlink`); repeated `AT` retries are folded into one line. The AT log file keeps every line in full.
 * **T3412 "1 month":** an exact month can't be encoded. OptimPy uses `"11000010"` = unit 320 h x 2 = **640 h, about 26.7 days**, the closest value (the next step is 960 h, 40 days). The Fibocom PSM guide lists unit 320 h as LE series only, so if the module answers ERROR, OptimPy retries with `"01011111"` = 310 h (about 12.9 days, the longest value with the 10 h unit) and logs it. The network may also grant a different value; the report shows the granted T3412 from +CEREG.
 * **T3324 "5 s":** the 2 s unit cannot make 5 s exactly. `"00000011"` = **6 s**.
 * **Cat-M PTW:** set to `0001` = 2.56 s (3GPP 24.008: Cat-M PTW = (n+1) x 1.28 s). NB-IoT `0011` = 10.24 s.

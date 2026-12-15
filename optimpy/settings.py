@@ -181,7 +181,10 @@ class OptimPyConfig:
     mqtt_timeout_s: float = 30.0  # max time to wait for +MQTTOPEN / +MQTTPUB / +MQTTCLOSE results
 
     # ---------------- DTR control ----------------
-    dtr_backend: str = "uart_dtr"  # "uart_dtr" = USB-UART DTR line of the module COM port, "manual" = operator toggles it
+    dtr_backend: str = "uart_dtr"  # who drives MAIN_DTR: "uart_dtr" = DTR line of the AT port USB-UART, "aux_serial" = extra USB-UART adapter, "manual". The PPK2 D0 can only READ DTR
+    dtr_aux_port: str = ""  # backend aux_serial: COM port of the extra USB-UART adapter whose DTR / RTS pin drives MAIN_DTR (1.8 V!)
+    dtr_aux_line: str = "dtr"  # backend aux_serial: "dtr" or "rts" output of that adapter
+    dtr_self_test: bool = True  # after Step 1, check that DTR LOW really silences the UART and DTR HIGH wakes it
     dtr_inverted_by_board: bool = False  # False: pyserial dtr=True drives the TTL pin LOW (standard USB-UART behaviour)
     ppk2_dtr_channel: int = 0  # PPK2 logic input (D0..D7) wired to the module DTR pin to record its level
 

@@ -330,6 +330,7 @@ footer{{text-align:center;color:var(--ink3);font-size:12px;padding:20px 0 30px}}
                f"Run started {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(started))} &middot; report written {time.strftime('%Y-%m-%d %H:%M:%S')}</div>"
                "<div class='chips'>" + "".join(f"<span class='chip'>{_esc(k)} <b>{_esc(v)}</b></span>" for k, v in chips) + "</div>"
                "<div class='cfg'>" + "".join(f"<div><span>{_esc(k)}</span>{_esc(v)}</div>" for k, v in _test_setup(cfg, results)) + "</div>"
+               + "".join(f"<div class='simbadge' style='background:#dc3c3d;color:#fff'>{_esc(n)}</div>" for n in config_summary.get("dtr_notes", []) if "FAILED" in n or "not reaching" in n)
                + ("<div class='simbadge'>SIMULATED RUN &middot; values come from the built-in simulator, not from a PPK2 measurement</div>" if sim else "") + "</div>"
                "<svg class='waves' viewBox='0 0 1440 120' preserveAspectRatio='none' aria-hidden='true'>"
                "<path d='M0,58 C360,96 900,92 1440,22 L1440,120 L0,120 Z' fill='#81abc6' opacity='.55'/>"
@@ -411,7 +412,9 @@ footer{{text-align:center;color:var(--ink3);font-size:12px;padding:20px 0 30px}}
             ("eDRX", "yes" if cfg.edrx_enabled else "no"), ("APN", cfg.apn or "(network provided)"), ("UDP server" if cfg.use_case != "2.4" else "MQTT broker",
              f"{cfg.udp_server_ip}:{cfg.udp_server_port}" if cfg.use_case != "2.4" else f"{cfg.mqtt_broker}:{cfg.mqtt_port}, topic {cfg.mqtt_topic}, QoS {cfg.mqtt_qos}, ClientID {cfg.mqtt_client_id}"),
             ("Sleep wait (2.2 to 2.5)", f"{cfg.sleep_wait_s:.0f} s"), ("Off time (2.1)", f"{cfg.off_time_s:.0f} s"),
-            ("DTR control", f"{cfg.dtr_backend}, board inversion {cfg.dtr_inverted_by_board}"),
+            ("DTR control", f"{cfg.dtr_backend}" + (f" ({cfg.dtr_aux_port} {cfg.dtr_aux_line.upper()})" if cfg.dtr_backend == "aux_serial" else "")
+             + f", board inversion {cfg.dtr_inverted_by_board}, read back on PPK2 D{cfg.ppk2_dtr_channel}"
+             + ("".join(f" | {n}" for n in config_summary.get("dtr_notes", [])))),
             ("RAI / fast RRC release", f"{cfg.rrc_release_s:g} s (same real delay on MQ771 and LE270)")] + list(cfg.describe_timers().items())  # rows
     out.append("".join(f"<tr><th>{_esc(k)}</th><td>{_esc(v)}</td></tr>" for k, v in rows) + "</table>")  # table
     settings = config_summary.get("settings", [])  # common settings shared by every use case

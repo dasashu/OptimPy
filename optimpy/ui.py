@@ -22,6 +22,22 @@ if ENABLED and os.name == "nt":  # Windows 10+ console
     os.system("")  # this empty call switches the Windows console into ANSI (VT100) mode
 
 
+_PRINT_LOCK = __import__("threading").RLock()  # one line at a time on the console (reader, PPK2 and use case threads print)
+
+
+def install_safe_print() -> None:
+    """Make print() thread safe: each call writes its whole line in one go, so lines never merge."""
+    import builtins  # the built-in print
+    original = builtins.print  # keep the real one
+
+    def safe_print(*args, sep=" ", end="\n", file=None, flush=False):  # same signature as print()
+        text = sep.join(str(a) for a in args) + end  # the complete output of this call
+        with _PRINT_LOCK:  # no other thread in between
+            original(text, end="", file=file, flush=True)  # one write
+
+    builtins.print = safe_print  # replace it for the whole program
+
+
 def color(text: str, rgb: tuple, bold: bool = False) -> str:
     """Wrap text in a 24-bit ANSI colour (returns the text unchanged when colours are off)."""
     if not ENABLED:  # no colour support
@@ -56,6 +72,18 @@ def bad(text: str) -> str:
 def warn(text: str) -> str:
     """Amber text for warnings."""
     return color(text, WARN, True)  # amber bold
+
+
+ARROWS = {"TX": ">>", "RX": "<<", "URC": "<*", "INFO": "--", "DL": "##"}  # ASCII markers (safe on every Windows code page)
+
+
+def console_at(t: float, direction: str, text: str, width: int = 118) -> str:
+    """Short console form of an AT log line: 'hh:mm:ss.mmm >> AT+CEREG?' (the file log keeps the full form)."""
+    import time as _time  # local import: ui has no other time needs
+    stamp = _time.strftime("%H:%M:%S", _time.localtime(t)) + f".{int(t * 1000) % 1000:03d}"  # time of day with ms
+    if len(text) > width:  # very long line (hex payloads)
+        text = text[: width - 3] + "..."  # cut it on screen only
+    return f"  {stamp} {ARROWS.get(direction, '  ')} {text}"  # indented, one marker per direction
 
 
 def at_line(direction: str, line: str) -> str:
