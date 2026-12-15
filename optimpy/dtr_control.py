@@ -87,7 +87,12 @@ class DtrController:
         t_set = time.time()  # moment of the change (for the D0 read-back)
         value = self.serial_dtr_for(pin_high, self.inverted_by_board)  # pyserial value for this level
         if self.backend == "manual":  # operator moves the jumper / switch by hand
-            input(f"\n>>> Set module DTR {'HIGH (awake)' if pin_high else 'LOW (sleep allowed)'} and press Enter... ")  # wait for the operator
+            if pin_high:  # wake-up instruction
+                what = "HIGH = connect MAIN_DTR to the 1.8 V supply (module wakes up)"  # 1.8 V, never 3.3 V
+            else:  # sleep instruction
+                what = "LOW  = connect MAIN_DTR to GND, or just remove the 1.8 V wire (module may sleep)"  # pull-down keeps it low
+            print("\a")  # console bell so the operator notices
+            input(f"\n>>> MANUAL DTR: set {what}, then press Enter ... ")  # wait for the operator
             t_set = time.time()  # the change happened when Enter was pressed
         elif self.backend == "aux_serial" and self.aux is not None:  # extra adapter
             if self.aux_line == "rts":  # RTS output used
