@@ -34,7 +34,7 @@ Step 3  write the HTML summary + CSV + full AT log, and open the report in the b
 
 > **Important: the PPK2 cannot drive DTR.** The PPK2 logic port D0 to D7 is input only (Nordic PPK2 user guide: "D0-D7 digital input pins"). A wire from D0 to DTR lets OptimPy *see* the pin, not *change* it. MQ771 MAIN_DTR is a 1.8 V input with an internal **pull-down**, so a pin that only goes to D0 stays LOW. With `AT+GTLPMMODE=2,1` that means "sleep": the UART goes idle and AT gets no answer.
 >
-> Pick one DTR driver (Step 0 asks; config key `dtr_backend`):
+> For **MQ771**, pick one DTR driver (Step 0 asks; config key `dtr_backend`). LE270 does not need DTR (see below).
 > 1. `uart_dtr`: the DTR line of the AT port USB-UART, if your ADP / EVB board routes it (through its level shifter) to MAIN_DTR.
 > 2. `aux_serial`: a small separate USB-UART adapter used only as a switch. Wire its **DTR** (or **RTS**) output to MAIN_DTR at **1.8 V** (a 1.8 V FTDI cable, or a 3.3 V adapter through a level shifter or divider), GND to GND. Set `dtr_aux_port` (e.g. `COM9`) and `dtr_aux_line` (`dtr` or `rts`).
 > 3. `manual`: OptimPy asks you to move a jumper or switch and press Enter.
@@ -43,7 +43,7 @@ Step 3  write the HTML summary + CSV + full AT log, and open the report in the b
 >
 > If a previous run stored `AT+GTLPMMODE=2,1` and DTR is LOW, the module will not answer at all. Drive DTR HIGH first.
 >
-> **LE270 can sleep without DTR (ATS24, the default for LE270).** Setting `sleep_control` (`auto` = ATS24 on LE270, DTR on MQ771; or `ats24` / `dtr`). With ATS24 the common settings send `AT+GTLPMMODE=0` and `ATS24=2` (`ats24_idle_s`, 1 to 60 s): the UART sleeps by itself after 2 s without traffic, so no DTR wire is needed. Before any command sent after 2 s or more of silence, OptimPy sends a wake-up `AT`, waits 500 ms, then sends the real command (Fibocom Sleep and Wakeup guide 3.1.1: the first command only wakes the UART). ATS24 is not kept at power off, so 2.1 re-sends it after every power on. **MQ771 has no ATS24** (Fibocom: "MQ771 series modules do not support ATS24 and CSCLK"), so MQ771 always needs DTR.
+> **LE270 sleeps without DTR (ATS24).** Choosing LE270 sets `sleep_control` to `ats24` (MQ771 sets `dtr`); in a config file `auto` means the same rule. With ATS24 the common settings send `AT+GTLPMMODE=0` and `ATS24=2` (`ats24_idle_s`, 1 to 60 s): the UART sleeps by itself after 2 s without traffic, so no DTR wire is needed. Before any command sent after 2 s or more of silence, OptimPy sends a wake-up `AT`, waits 500 ms, then sends the real command (Fibocom Sleep and Wakeup guide 3.1.1: the first command only wakes the UART). ATS24 is not kept at power off, so 2.1 re-sends it after every power on. **MQ771 has no ATS24** (Fibocom: "MQ771 series modules do not support ATS24 and CSCLK"), so MQ771 always needs DTR.
 
 ## 2. Install (Windows, VS Code)
 
@@ -79,10 +79,14 @@ or pick **"OptimPy: simulator demo (no hardware)"** in VS Code (F5).
 
 ## 3. The questions
 
-**Step 0:** the module COM port (pick its number from the printed list, or type `COM5` / `5`; opened at 115200), the PPK2 port (Enter = auto-detect), and the PPK2 output voltage (default 3800 mV, the MQ771 typical VBAT; the PPK2 range is 800 to 5000 mV).
+**Step 0:** the module COM port (pick its number from the printed list, or type `COM5` / `5`; opened at 115200), the PPK2 port (Enter = auto-detect), then the **module** (`1` = MQ771, `2` = LE270, no default), which decides the sleep control:
+* **MQ771** sleeps by the DTR pin: OptimPy asks who drives DTR (1 = AT port USB-UART DTR line, 2 = separate USB-UART adapter, 3 = manual).
+* **LE270** sleeps by the ATS24 idle timer, no DTR: OptimPy only asks the **inactivity timer** (seconds without UART traffic before the module sleeps, default 2 s, 1 to 60).
+
+Then the PPK2 output voltage (default 3800 mV, the MQ771 typical VBAT; the PPK2 range is 800 to 5000 mV).
 
 **Step 1:**
-1. Module: `1` = MQ771, `2` = LE270 (no default: you always choose). For LE270: sleep control `1` = ATS24 idle timer (default, 2 s) or `2` = DTR pin
+1. Module: shown as chosen in Step 0
 2. PSM required? (shows the decoded timers and lets you change them)
 3. eDRX required? (asks the Cat-M and NB-IoT cycle and PTW)
 4. Number of cycles
@@ -122,7 +126,7 @@ All settings live in one place, `optimpy/settings.py` (`OptimPyConfig`). Every m
 | RAI / fast RRC release (`rrc_release_s`) | 2 s | `AT+GTRRCREL=4` (0.5 s steps) | `AT+GTRRCREL=2` (1 s steps) | 2 s on both |
 | PSM T3412 / T3324 (`psm_t3412_bits`, `psm_t3324_bits`) | 640 h / 6 s | `AT+CPSMS=1,,,"11000010","00000011"` | same | 3GPP encoding, same meaning on both |
 | eDRX cycle / PTW | Cat-M 81.92 s / 2.56 s, NB-IoT 122.88 s / 10.24 s | `AT+CEDRXS=1,4,"0101","0001"`, `AT+CEDRXS=1,5,"0111","0011"` | same | 3GPP encoding |
-| DTR sleep control (`lpm_dtr_mode`) | DTR low = sleep | `AT+GTLPMMODE=2,1` | same | same |
+| Sleep control | MQ771: DTR low = sleep; LE270: sleep after `ats24_idle_s` (2 s) idle | `AT+GTLPMMODE=2,1` | `AT+GTLPMMODE=0` + `ATS24=2` | same |
 | CEREG / CMEE / APN | 4 / 2 / empty | same | same | same |
 | Timeouts and waits (`wake_settle_s`, `wake_timeout_s`, `cereg_poll_s`, `attach_timeout_s`, `data_call_timeout_s`, `socket_timeout_s`, `sleep_wait_s`, `off_time_s`, `off_record_s`) | 0.5 s, 10 s, 2 s, 180 s, 60 s, 15 s, 240 s, 10 s, 1 s | used as is | used as is | same |
 | UDP server, port, payload | 217.160.51.223, 2026, `I am OptimPy sending test data` | same | same | same |

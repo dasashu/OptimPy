@@ -53,6 +53,28 @@ def normalise_port(answer: str, ports: list) -> str:
     return answer  # Linux / macOS device path
 
 
+def ask_module_and_sleep(cfg: OptimPyConfig, ports: list) -> None:
+    """Module choice, which also fixes the sleep control: MQ771 = DTR pin, LE270 = ATS24 idle timer."""
+    print("  Module:  1) MQ771   2) LE270")  # both supported modules
+    answer = ask("  Module (1 or 2)", None, choices=["1", "2"] + list(SUPPORTED_MODULES)).upper()  # no default: always chosen
+    cfg.module = {"1": SUPPORTED_MODULES[0], "2": SUPPORTED_MODULES[1]}.get(answer, answer)  # number -> name
+    if cfg.module == "LE270":  # LE270: UART sleeps by itself after an idle time, no DTR wire
+        cfg.sleep_control = "ats24"  # AT+GTLPMMODE=0 + ATS24=<s>
+        cfg.ats24_idle_s = ask("  LE270 inactivity timer: seconds without UART traffic before the module sleeps (ATS24, 1-60)", cfg.ats24_idle_s, cast=int)  # 2 s default
+        cfg.ats24_idle_s = min(60, max(1, cfg.ats24_idle_s))  # LE manual: maximum 60 s
+        return  # no DTR question for LE270
+    cfg.sleep_control = "dtr"  # MQ771: DTR pin is the only sleep control (no ATS24)
+    print("  MQ771 sleeps by the DTR pin. Who drives it? (the PPK2 D0 input can only READ it)")  # explain
+    print("   1) DTR line of the AT port USB-UART (ADP / EVB board routes it to MAIN_DTR)")  # backend 1
+    print("   2) a separate USB-UART adapter: its DTR or RTS pin wired to MAIN_DTR (1.8 V level)")  # backend 2
+    print("   3) manual: I move a jumper / switch when asked")  # backend 3
+    current = {"uart_dtr": "1", "aux_serial": "2", "manual": "3"}.get(cfg.dtr_backend, "1")  # default answer
+    cfg.dtr_backend = {"1": "uart_dtr", "2": "aux_serial", "3": "manual"}[ask("  DTR driver", current, choices=["1", "2", "3"])]  # backend
+    if cfg.dtr_backend == "aux_serial":  # extra adapter: which port and which line
+        cfg.dtr_aux_port = normalise_port(ask("  DTR adapter port: number from the list or name (e.g. COM9)", cfg.dtr_aux_port or None), ports)  # adapter port
+        cfg.dtr_aux_line = ask("  Adapter output wired to MAIN_DTR", cfg.dtr_aux_line, choices=["dtr", "rts"]).lower()  # DTR or RTS pin
+
+
 def ask_step0(cfg: OptimPyConfig) -> None:
     """Step 0: choose the module COM port (opened at 115200) and the PPK2 port / voltage."""
     print(ui.section("Step 0 - Ports and power"))  # section title
@@ -65,15 +87,7 @@ def ask_step0(cfg: OptimPyConfig) -> None:
     cfg.ppk2_port = ask("PPK2 port (Enter = auto-detect)", cfg.ppk2_port or "auto")  # PPK2 COM port
     if cfg.ppk2_port.lower() == "auto":  # auto-detect requested
         cfg.ppk2_port = ""  # empty = auto-detect
-    print("  Who drives the module DTR pin? (MQ771, or LE270 with DTR sleep control; the PPK2 D0 input can only READ it)")  # explain
-    print("   1) DTR line of the AT port USB-UART (ADP / EVB board routes it to MAIN_DTR)")  # backend 1
-    print("   2) a separate USB-UART adapter: its DTR or RTS pin wired to MAIN_DTR (1.8 V level)")  # backend 2
-    print("   3) manual: I move a jumper / switch when asked")  # backend 3
-    current = {"uart_dtr": "1", "aux_serial": "2", "manual": "3"}.get(cfg.dtr_backend, "1")  # default answer
-    cfg.dtr_backend = {"1": "uart_dtr", "2": "aux_serial", "3": "manual"}[ask("  DTR driver", current, choices=["1", "2", "3"])]  # backend
-    if cfg.dtr_backend == "aux_serial":  # extra adapter: which port and which line
-        cfg.dtr_aux_port = normalise_port(ask("  DTR adapter port: number from the list or name (e.g. COM9)", cfg.dtr_aux_port or None), ports)  # adapter port
-        cfg.dtr_aux_line = ask("  Adapter output wired to MAIN_DTR", cfg.dtr_aux_line, choices=["dtr", "rts"]).lower()  # DTR or RTS pin
+    ask_module_and_sleep(cfg, ports)  # MQ771 -> DTR driver, LE270 -> ATS24 idle time
     cfg.ppk2_source_mv = ask("PPK2 supply voltage to the module VBAT in mV (800-5000)", cfg.ppk2_source_mv, cast=int)  # VOUT
     if not 800 <= cfg.ppk2_source_mv <= 5000:  # outside the PPK2 source-meter range
         print("  PPK2 range is 800-5000 mV, using 3800 mV")  # warn
@@ -92,16 +106,7 @@ def _ask_nibble(prompt: str, default: str) -> str:
 def ask_step1(cfg: OptimPyConfig) -> None:
     """Step 1: questions 1 to 5 plus the UDP server needed by every use case."""
     print(ui.section("Step 1 - Configuration (asked once)"))  # section title
-    print("1. Module:  1) MQ771   2) LE270")  # both supported modules
-    answer = ask("   Module (1 or 2)", None, choices=["1", "2"] + list(SUPPORTED_MODULES)).upper()  # question 1: no default, the user always picks
-    cfg.module = {"1": SUPPORTED_MODULES[0], "2": SUPPORTED_MODULES[1]}.get(answer, answer)  # number -> name
-    if cfg.module == "LE270":  # LE270 can sleep without DTR (MQ771 cannot: no ATS24)
-        print("   Sleep control:  1) ATS24 idle timer, no DTR needed (AT+GTLPMMODE=0, ATS24)   2) DTR pin (AT+GTLPMMODE=2,1)")  # options
-        choice = ask("   Sleep control (1 / 2)", "2" if cfg.sleep_control == "dtr" else "1", choices=["1", "2"])  # default ATS24
-        cfg.sleep_control = "ats24" if choice == "1" else "dtr"  # store it
-        if cfg.sleep_control == "ats24":  # ask the idle time
-            cfg.ats24_idle_s = ask("   Seconds without UART traffic before the module sleeps (ATS24, 1-60)", cfg.ats24_idle_s, cast=int)  # 2 s default
-            cfg.ats24_idle_s = min(60, max(1, cfg.ats24_idle_s))  # LE manual: maximum 60 s
+    print(f"1. Module: {cfg.module} (chosen in Step 0)")  # already asked, it decides the sleep control
     cfg.psm_enabled = ask_yes_no("2. PSM required?", cfg.psm_enabled)  # question 2
     if cfg.psm_enabled:  # show / allow editing the timers
         timers = cfg.describe_timers()  # decoded timers
