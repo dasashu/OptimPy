@@ -107,7 +107,7 @@ class OptimPyConfig:
     """All settings gathered in Step 0 and Step 1 - ONE object shared by every use case.
 
     Module AT settings, RAI, PSM / eDRX timers, UDP server, payload and timeouts are defined here once
-    and used identically by use cases 2.1, 2.2, 2.3 and 2.4 (README section 8.2 "Common settings").
+    and used identically by use cases 2.1 to 2.5 (README section 8.2 "Common settings").
     """
 
     # ---------------- Step 0: ports and PPK2 power supply ----------------
@@ -144,12 +144,12 @@ class OptimPyConfig:
     lpm_dtr_mode: str = "2,1"  # AT+GTLPMMODE=2,1 -> DTR pin controls UART sleep: DTR low = sleep, DTR high = awake
 
     # ---------------- Use case timing ----------------
-    sleep_wait_s: float = 240.0  # use cases 2.2 / 2.3 / 2.4: time the module stays in PSM / eDRX before DTR wakes it (4 min)
+    sleep_wait_s: float = 240.0  # use cases 2.2 to 2.5: time the module stays in PSM / eDRX before DTR wakes it (4 min; the 2.5 question suggests 5 min)
     off_time_s: float = 10.0  # use case 2.1: time the module stays powered off between two cycles
     boot_timeout_s: float = 30.0  # max time to wait for the module to answer "AT" after power on
     attach_timeout_s: float = 180.0  # max time to wait for +CEREG stat 1 (home) or 5 (roaming)
     wake_settle_s: float = 0.5  # delay after DTR goes high before the first AT command (Fibocom sleep guide 3.1.1)
-    wake_timeout_s: float = 10.0  # max time for "AT" -> OK after a DTR wake-up (2.2 / 2.3 / 2.4)
+    wake_timeout_s: float = 10.0  # max time for "AT" -> OK after a DTR wake-up (2.2 to 2.5)
     cereg_poll_s: float = 2.0  # interval between two AT+CEREG? polls while waiting for registration
     data_call_timeout_s: float = 60.0  # max time to wait for "+MIPCALL: <ip>" after AT+MIPCALL=1
     socket_timeout_s: float = 15.0  # max time to wait for "+MIPOPEN: <id>,1" after AT+MIPOPEN

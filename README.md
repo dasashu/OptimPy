@@ -45,6 +45,7 @@ code .
 Then press **F5** and pick one of the launch configurations:
 * *interactive run*: asks every question
 * *repeat run from config_example.json*: no questions
+* *use case 2.5 PSM deep sleep*: runs 2.5 from `config_uc_2_5_psm_sleep.json` (set `module_port` / `ppk2_port` in it first), and *use case 2.5 in the simulator* runs it without hardware
 * *simulator demo*: no hardware needed. Use it for a dry run, or to show the report format. Simulated reports are marked as simulated.
 
 Close the nRF Connect Power Profiler app first, because only one program can open the PPK2 at a time.
@@ -236,7 +237,7 @@ Rows 2 to 9b all come from one function, `module_config.common_settings(cfg)`. A
 
 ### 8.3 Building blocks shared by the use cases (`network.py`, `use_cases/base.py`)
 
-In the code, the registration, data call and UDP steps are one shared function, `attach_and_send()`, so the three use cases send data in exactly the same way. Section 8.4 spells them out for each use case.
+In the code, the registration, data call and UDP steps are one shared function, `attach_and_send()`, so every UDP use case sends data in exactly the same way (2.4 uses `attach_and_publish()` for MQTT, and 2.5 sends no data). Section 8.4 spells them out for each use case.
 
 ```
 attach_and_send(cycle):
@@ -485,6 +486,7 @@ energy mJ   = charge (C) x supply voltage (V) x 1000
 OptimPy/
   main.py                      entry point (Steps 0-3)
   config_example.json          sample settings for --config
+  config_uc_2_5_psm_sleep.json sample settings for use case 2.5 (PSM deep sleep, 300 s)
   requirements.txt             ppk2-api, pyserial
   .vscode/                     launch configurations, settings, extensions
   optimpy/

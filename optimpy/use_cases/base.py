@@ -1,4 +1,4 @@
-"""Objects and helpers shared by the three use case files (2.1, 2.2, 2.3)."""
+"""Objects and helpers shared by the use case files (2.1 to 2.5)."""
 
 from __future__ import annotations  # modern type hints
 

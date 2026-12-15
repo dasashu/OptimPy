@@ -27,6 +27,24 @@
       "args": ["--simulate"],
       "console": "integratedTerminal",
       "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "OptimPy: use case 2.5 PSM deep sleep (config_uc_2_5_psm_sleep.json)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/main.py",
+      "args": ["--config", "${workspaceFolder}/config_uc_2_5_psm_sleep.json"],
+      "console": "integratedTerminal",
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "OptimPy: use case 2.5 in the simulator (no hardware)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/main.py",
+      "args": ["--simulate", "--config", "${workspaceFolder}/config_uc_2_5_psm_sleep.json"],
+      "console": "integratedTerminal",
+      "cwd": "${workspaceFolder}"
     }
   ]
 }

@@ -8,7 +8,7 @@ Run from VS Code (F5, launch configurations in .vscode/launch.json) or from a te
 Flow:
     Step 0  ask ports -> open module UART at 115200 -> PPK2 source meter ON -> start measuring
     Step 1  questions 1..5 -> one-time AT configuration (CFUN=0 ... CFUN=1)
-    Step 2  run the selected use case (2.1 / 2.2 / 2.3) in a worker thread for N cycles
+    Step 2  run the selected use case (2.1 to 2.5) in a worker thread for N cycles
     Step 3  write the HTML summary (+ CSV, AT log) and open it in the browser
 """
 
