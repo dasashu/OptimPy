@@ -42,6 +42,8 @@ Step 3  write the HTML summary + CSV + full AT log, and open the report in the b
 > Keep D0 on MAIN_DTR in every case. After each DTR change OptimPy reads D0 and warns if the pin did not follow. Before the first cycle it runs a **DTR self-test**: DTR LOW must silence the UART, DTR HIGH must wake it. If that fails, it stops with the reason (exit code 4), because sleep results would be meaningless. Set `"dtr_self_test": false` to skip it.
 >
 > If a previous run stored `AT+GTLPMMODE=2,1` and DTR is LOW, the module will not answer at all. Drive DTR HIGH first.
+>
+> **LE270 can sleep without DTR (ATS24, the default for LE270).** Setting `sleep_control` (`auto` = ATS24 on LE270, DTR on MQ771; or `ats24` / `dtr`). With ATS24 the common settings send `AT+GTLPMMODE=0` and `ATS24=2` (`ats24_idle_s`, 1 to 60 s): the UART sleeps by itself after 2 s without traffic, so no DTR wire is needed. Before any command sent after 2 s or more of silence, OptimPy sends a wake-up `AT`, waits 500 ms, then sends the real command (Fibocom Sleep and Wakeup guide 3.1.1: the first command only wakes the UART). ATS24 is not kept at power off, so 2.1 re-sends it after every power on. **MQ771 has no ATS24** (Fibocom: "MQ771 series modules do not support ATS24 and CSCLK"), so MQ771 always needs DTR.
 
 ## 2. Install (Windows, VS Code)
 
@@ -80,7 +82,7 @@ or pick **"OptimPy: simulator demo (no hardware)"** in VS Code (F5).
 **Step 0:** the module COM port (pick its number from the printed list, or type `COM5` / `5`; opened at 115200), the PPK2 port (Enter = auto-detect), and the PPK2 output voltage (default 3800 mV, the MQ771 typical VBAT; the PPK2 range is 800 to 5000 mV).
 
 **Step 1:**
-1. Module: `1` = MQ771, `2` = LE270 (the name also works)
+1. Module: `1` = MQ771, `2` = LE270 (no default: you always choose). For LE270: sleep control `1` = ATS24 idle timer (default, 2 s) or `2` = DTR pin
 2. PSM required? (shows the decoded timers and lets you change them)
 3. eDRX required? (asks the Cat-M and NB-IoT cycle and PTW)
 4. Number of cycles
@@ -103,7 +105,8 @@ AT+CPSMS=1,,,"11000010","00000011"         // only if PSM = yes: T3412 640 h (~1
 AT+CEDRXS=1,4,"0101","0001"                // only if eDRX = yes, Cat-M  (otherwise AT+CEDRXS=0)
 AT+CEDRXS=1,5,"0111","0011"                // only if eDRX = yes, NB-IoT
 AT+GTSET="IPRFMT",0                        // received UDP / TCP data reported as +MIPRUDP / +MIPRTCP with hex data
-AT+GTLPMMODE=2,1                           // DTR low = sleep allowed, DTR high = awake
+AT+GTLPMMODE=2,1                           // DTR low = sleep allowed, DTR high = awake (MQ771, or LE270 with sleep_control dtr)
+                                           // LE270 with ATS24 instead: AT+GTLPMMODE=0 then ATS24=2 (sleep after 2 s idle, no DTR)
 AT+CFUN=1
 ```
 OptimPy then reads back every setting (`AT+CGDCONT?`, `AT+CEREG?`, `AT+CMEE?`, `AT+GTRRCREL?`, `AT+CPSMS?`, `AT+CEDRXS?`, `AT+GTLPMMODE?`) and `AT+CGMR` for the report.
@@ -219,7 +222,7 @@ START
  |- STEP 1 (questions skipped with --config; module output is logged but not echoed while you answer)
  |- create logs/UC<usecase>_<datetime>/, move the AT log there as UC<usecase>_<datetime>_at_log.txt,
  |    save UC<usecase>_<datetime>_config.json
- |- poll "AT" every 0.5-1 s until OK (max 30 s)          -> no answer: exit code 2
+ |- poll "AT" every 0.5 s until OK (max 30 s)            -> no answer: exit code 2
  |- send the one-time configuration (8.2)
  |- STEP 2: start worker thread "usecase-<id>" running REGISTRY[use_case].run(ctx)
  |    main thread waits; Ctrl+C sets the stop event, and the use case ends after its current step

@@ -183,7 +183,7 @@ def _test_setup(cfg, results: list) -> list:
     if cfg.use_case == "2.1":  # power off between cycles
         timing = f"power off {cfg.off_time_s:g} s between cycles"  # off time
     else:  # sleep use cases
-        timing = f"sleep {cfg.sleep_wait_s:g} s, then DTR wake"  # sleep time
+        timing = f"sleep {cfg.sleep_wait_s:g} s, then {'UART wake (ATS24)' if cfg.uses_ats24() else 'DTR wake'}"  # sleep time
     rx = "-" if cfg.use_case == "2.5" else (f"{cfg.downlink_wait_s:g} s receive window" + (f", subscribed to {cfg.sub_topic()}" if cfg.use_case == "2.4" and cfg.sub_topic() else ""))  # downlink
     return [
         ("Protocol", proto),  # transport and destination
@@ -192,7 +192,8 @@ def _test_setup(cfg, results: list) -> list:
         ("eDRX", edrx),  # eDRX settings
         ("RAI / RRC release", f"{cfg.rrc_release_s:g} s (AT+GTRRCREL, same on every module)"),  # RAI
         ("APN / registration", f"APN {cfg.apn or '(network provided)'}, AT+CEREG={cfg.cereg_mode}, AT+CMEE={cfg.cmee_mode}"),  # network config
-        ("Sleep / wake", f"{timing}; AT+GTLPMMODE={cfg.lpm_dtr_mode} (DTR low = sleep)"),  # timing
+        ("Sleep / wake", f"{timing}; " + (f"AT+GTLPMMODE=0 + ATS24={cfg.ats24_idle_s} (UART sleeps after {cfg.ats24_idle_s} s idle, no DTR)" if cfg.uses_ats24()
+                                           else f"AT+GTLPMMODE={cfg.lpm_dtr_mode} (DTR low = sleep, driver {cfg.dtr_backend})")),  # timing
         ("Downlink", rx),  # receive window
     ]
 

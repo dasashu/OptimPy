@@ -65,7 +65,7 @@ def ask_step0(cfg: OptimPyConfig) -> None:
     cfg.ppk2_port = ask("PPK2 port (Enter = auto-detect)", cfg.ppk2_port or "auto")  # PPK2 COM port
     if cfg.ppk2_port.lower() == "auto":  # auto-detect requested
         cfg.ppk2_port = ""  # empty = auto-detect
-    print("  Who drives the module DTR pin? (the PPK2 D0 input can only READ it, it cannot drive it)")  # explain
+    print("  Who drives the module DTR pin? (MQ771, or LE270 with DTR sleep control; the PPK2 D0 input can only READ it)")  # explain
     print("   1) DTR line of the AT port USB-UART (ADP / EVB board routes it to MAIN_DTR)")  # backend 1
     print("   2) a separate USB-UART adapter: its DTR or RTS pin wired to MAIN_DTR (1.8 V level)")  # backend 2
     print("   3) manual: I move a jumper / switch when asked")  # backend 3
@@ -93,8 +93,15 @@ def ask_step1(cfg: OptimPyConfig) -> None:
     """Step 1: questions 1 to 5 plus the UDP server needed by every use case."""
     print(ui.section("Step 1 - Configuration (asked once)"))  # section title
     print("1. Module:  1) MQ771   2) LE270")  # both supported modules
-    answer = ask("   Module (1 / 2 or the name)", cfg.module, choices=["1", "2"] + list(SUPPORTED_MODULES)).upper()  # question 1
+    answer = ask("   Module (1 or 2)", None, choices=["1", "2"] + list(SUPPORTED_MODULES)).upper()  # question 1: no default, the user always picks
     cfg.module = {"1": SUPPORTED_MODULES[0], "2": SUPPORTED_MODULES[1]}.get(answer, answer)  # number -> name
+    if cfg.module == "LE270":  # LE270 can sleep without DTR (MQ771 cannot: no ATS24)
+        print("   Sleep control:  1) ATS24 idle timer, no DTR needed (AT+GTLPMMODE=0, ATS24)   2) DTR pin (AT+GTLPMMODE=2,1)")  # options
+        choice = ask("   Sleep control (1 / 2)", "2" if cfg.sleep_control == "dtr" else "1", choices=["1", "2"])  # default ATS24
+        cfg.sleep_control = "ats24" if choice == "1" else "dtr"  # store it
+        if cfg.sleep_control == "ats24":  # ask the idle time
+            cfg.ats24_idle_s = ask("   Seconds without UART traffic before the module sleeps (ATS24, 1-60)", cfg.ats24_idle_s, cast=int)  # 2 s default
+            cfg.ats24_idle_s = min(60, max(1, cfg.ats24_idle_s))  # LE manual: maximum 60 s
     cfg.psm_enabled = ask_yes_no("2. PSM required?", cfg.psm_enabled)  # question 2
     if cfg.psm_enabled:  # show / allow editing the timers
         timers = cfg.describe_timers()  # decoded timers

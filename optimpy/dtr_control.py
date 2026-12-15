@@ -18,6 +18,9 @@ A wire from D0 to DTR lets OptimPy SEE the DTR level, it cannot CHANGE it. One o
                          at 1.8 V (e.g. a 1.8 V FTDI cable, or a 3.3 V adapter + level shifter / divider),
                          wired to MAIN_DTR. Set dtr_aux_port (e.g. COM9) and dtr_aux_line ("dtr" or "rts").
   backend "manual"     : OptimPy asks you to move a jumper / switch and press Enter.
+  backend "ats24"      : LE270 only, no DTR at all: AT+GTLPMMODE=0 + ATS24=<s> lets the UART sleep after
+                         <s> seconds without traffic; the AT client sends a wake-up AT (+500 ms) before the
+                         first command after an idle period. wake() / allow_sleep() only mark the chart.
 Keep the PPK2 D0 wire on MAIN_DTR in every case: OptimPy reads D0 after every change and warns if
 the pin did not follow, and the report shows the real pin level under the current trace.
 """
@@ -84,6 +87,14 @@ class DtrController:
 
     def _set(self, pin_high: bool, reason: str) -> None:
         """Drive the pin, log it, mark it on the chart and check it on D0."""
+        if self.backend == "ats24":  # no pin: the module sleeps by itself after the ATS24 idle time
+            text = ("UART wake (ATS24: the next AT command is preceded by a wake-up AT)" if pin_high
+                    else f"UART left idle (ATS24: module sleeps after {self.at.wake_gap_s or 0:g} s without traffic)")  # what happens
+            self.level_high = pin_high  # logical state
+            self.at.log("INFO", text)  # AT log
+            if self.ppk2 is not None:  # chart marker
+                self.ppk2.mark("wake" if pin_high else "idle (ATS24)")  # short label
+            return  # nothing to drive
         t_set = time.time()  # moment of the change (for the D0 read-back)
         value = self.serial_dtr_for(pin_high, self.inverted_by_board)  # pyserial value for this level
         if self.backend == "manual":  # operator moves the jumper / switch by hand
@@ -127,7 +138,8 @@ class DtrController:
     def wake(self) -> None:
         """DTR HIGH: module UART leaves idle state (wakes from sleep), then wait 500 ms."""
         self._set(True, "wake module")  # drive HIGH
-        time.sleep(self.settle_s)  # Fibocom recommends 500 ms before the first AT command
+        if self.backend != "ats24":  # ATS24: the AT client waits 500 ms after its wake-up AT itself
+            time.sleep(self.settle_s)  # Fibocom recommends 500 ms before the first AT command
 
     def allow_sleep(self) -> None:
         """DTR LOW: module UART goes idle, module may enter PSM / eDRX sleep."""
@@ -140,6 +152,9 @@ class DtrController:
         2. DTR HIGH, wait 500 ms, send AT: it must answer OK again.
         If the module still answers with DTR LOW, the DTR signal does not reach MAIN_DTR.
         """
+        if self.backend == "ats24":  # no DTR used
+            self.notes.append("Sleep control: ATS24 idle timer (LE270), DTR not used")  # report
+            return True  # nothing to test
         self.log("[DTR] Self-test: DTR LOW must silence the UART, DTR HIGH must wake it ...")  # announce
         self.allow_sleep()  # pin LOW
         time.sleep(1.5)  # time for the UART to go idle

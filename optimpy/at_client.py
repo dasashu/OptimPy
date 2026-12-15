@@ -64,6 +64,8 @@ class ATClient:
         self._rx_buffer = b""  # bytes received but not yet terminated by CR/LF
         self.stats = {"commands": 0, "errors": 0, "timeouts": 0}  # counters shown in the HTML report
         self.failed_commands = []  # list of (command, final) for commands that did not return OK
+        self.wake_gap_s = None  # ATS24 mode: UART idle time after which the module sleeps (None = DTR mode, no auto wake)
+        self._last_traffic = time.time()  # last byte sent or line received (ATS24 idle timer on the host side)
         self._muted = False  # True while ping() retries (keeps the console readable; the file log is complete)
         self._dtr_value = None  # last DTR value requested (re-applied when the port is reopened)
         self._urc_handlers = []  # list of (compiled regex, callback) for unsolicited lines (downlink data, MQTT, ...)
@@ -205,6 +207,7 @@ class ATClient:
     def _dispatch(self, text: str) -> None:
         """Store a received line in the history and hand it to a waiting send()."""
         now = time.time()  # reception time
+        self._last_traffic = now  # module output also counts as UART activity
         with self._history_lock:  # protect the shared list
             self.history.append((now, text))  # keep it for wait_for()
         with self._lines_cv:  # protect the pending-lines list
@@ -235,10 +238,12 @@ class ATClient:
         with self._cmd_lock:  # one command at a time
             with self._lines_cv:  # reset the pending line list
                 self._lines.clear()  # forget lines received before this command
+            self._wake_if_idle()  # ATS24 mode: the first byte after a sleep only wakes the UART
             resp = ATResponse(command=command, t_start=time.time())  # result object
             self.log("TX", command)  # log the command
             try:
                 self.ser.write((command + "\r").encode("ascii"))  # V.250: commands end with <CR>
+                self._last_traffic = time.time()  # restart the idle timer
             except Exception as exc:  # port gone (module off / USB port re-enumerating): no answer possible
                 self.log("INFO", f"Write failed ({exc})")  # record it
                 time.sleep(min(timeout, 0.5))  # do not spin: callers such as ping() retry
@@ -294,22 +299,39 @@ class ATClient:
                 return None  # not found
             time.sleep(0.05)  # poll every 50 ms
 
+    def _wake_if_idle(self) -> None:
+        """ATS24 auto-sleep (LE270): if the UART was idle for the ATS24 time, send a wake-up AT first.
+
+        Fibocom Sleep and Wakeup guide 3.1.1: in ATS24 mode, data on the UART wakes the module; the first
+        command is used as the wake-up, wait 500 ms before exchanging commands. The answer (if any) is discarded.
+        """
+        if not self.wake_gap_s or time.time() - self._last_traffic < self.wake_gap_s - 0.3:  # DTR mode or still awake (0.3 s margin)
+            return  # nothing to do
+        self.log("INFO", f"UART idle > {self.wake_gap_s:g} s (ATS24): wake-up AT, wait 500 ms")  # record it
+        try:
+            self.ser.write(b"AT\r")  # wake-up command (no answer expected from a sleeping UART)
+        except Exception:  # port gone: send() handles it next
+            return  # give up waking
+        time.sleep(0.5)  # Fibocom: wait 500 ms after the wake-up before the real command
+        self._last_traffic = time.time()  # UART is awake now
+        with self._lines_cv:  # drop a possible "OK" to the wake-up AT
+            self._lines.clear()  # so it is not taken as the answer of the next command
+
     def ping(self, timeout: float = 30.0) -> bool:
-        """Send 'AT' every second until OK or timeout (used after power on / wake up)."""
+        """Send 'AT' every 0.5 s until OK or timeout (used after power on / wake up)."""
         deadline = time.time() + timeout  # absolute timeout
         tries = 0  # attempts so far
         try:
             while time.time() < deadline:  # keep trying
                 tries += 1  # one more attempt
-                ok = self.send("AT", timeout=1.0, quiet_error=True).ok  # module answered OK?
+                ok = self.send("AT", timeout=0.5, quiet_error=True).ok  # module answered OK within 0.5 s? (next AT follows at once)
                 if ok:  # module ready
                     if tries > 1 and self.echo_console:  # retries were hidden: say how long it took
                         print(ui.at_line("INFO", ui.console_at(time.time(), "INFO", f"module answered after {tries} AT attempts")))  # summary line
                     return True  # done
                 if tries == 1 and self.echo_console:  # first miss: explain the silence that follows
-                    print(ui.at_line("INFO", ui.console_at(time.time(), "INFO", f"waiting for the module (AT every ~1.5 s, max {timeout:.0f} s) ...")))  # one line
+                    print(ui.at_line("INFO", ui.console_at(time.time(), "INFO", f"waiting for the module (AT every 0.5 s, max {timeout:.0f} s) ...")))  # one line
                 self._muted = True  # hide the next retries on the console (still in the file log)
-                time.sleep(0.5)  # short pause before the next attempt
             return False  # module never answered
         finally:
             self._muted = False  # console echo back to normal

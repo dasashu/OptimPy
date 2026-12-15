@@ -34,6 +34,9 @@ class SimWorld:
         self.edrx_cycle_s = 81.92  # eDRX cycle (Cat-M default from the configuration)
         self.ptw_s = 2.56  # paging time window
         self.rrc_release_s = 2.0  # real RRC release delay (set from cfg.rrc_release_s by main.py)
+        self.lpm_main = 0  # AT+GTLPMMODE main mode: 0 = no pin control (ATS24 timer), 2 = DTR pin
+        self.ats24_s = 0  # ATS24 idle time (0 = never sleeps; lost at power off)
+        self.last_uart = 0.0  # last UART traffic (host command or module output)
 
     def set_power(self, on: bool) -> None:
         """Called by the fake PPK2 when VOUT is switched."""
@@ -44,10 +47,20 @@ class SimWorld:
             self.registered_at = self.t_power + 6.0 if on else None  # auto attach about 6 s after power on
             self.ip = None  # data call lost
             self.last_activity = self.t_power  # radio busy during boot / attach
+            self.ats24_s = 0  # ATS24 is not stored at power down (LE manual 5.1)
+            self.last_uart = self.t_power  # boot output counts as traffic
 
     def registered(self) -> bool:
         """True once the simulated attach is complete."""
         return self.registered_at is not None and time.time() >= self.registered_at  # attach finished
+
+    def uart_awake(self, now: float) -> bool:
+        """Is the module UART awake? DTR mode: pin HIGH. ATS24 mode: traffic within the last ATS24 seconds."""
+        if self.lpm_main == 2:  # DTR controls the UART
+            return self.dtr_pin_high  # HIGH = awake
+        if self.ats24_s > 0:  # idle timer
+            return now - self.last_uart < self.ats24_s  # awake until the timer expires
+        return True  # no sleep configured: always awake
 
     def touch(self) -> None:
         """Mark network activity (keeps RRC connected)."""
@@ -75,7 +88,7 @@ class SimWorld:
                     self.idle_since = self.last_activity + self.rrc_release_s  # RRC release instant
                 return 25000 * noise, 60000, bits  # connected idle
             idle_t = now - self.idle_since  # time in RRC idle
-            if self.dtr_pin_high:  # UART awake: no deep sleep
+            if self.uart_awake(now):  # UART awake: no deep sleep
                 return 6000 * noise, 9000, bits  # light sleep blocked by DTR
             paging = (int(now / 1.28 * 100) % 128) == 0  # one 10 ms paging occasion every 1.28 s
             if self.psm and idle_t > self.t3324_s:  # PSM reached
@@ -145,6 +158,7 @@ class FakeModuleSerial:
     # --- module behaviour --------------------------------------------------------------
     def _emit(self, text: str, delay: float = 0.02) -> None:
         """Queue a response line after `delay` seconds."""
+        self.world.last_uart = max(self.world.last_uart, time.time() + delay)  # module output keeps the UART awake (ATS24)
         with self._lock:  # protect the queue
             self._out.append((time.time() + delay, f"\r\n{text}\r\n".encode()))  # CR LF framing
 
@@ -154,8 +168,14 @@ class FakeModuleSerial:
         w = self.world  # short name
         with w.lock:  # consistent state
             booted = w.powered and time.time() - w.t_power > 1.5  # AT interface up after 1.5 s
-            if not booted or not w.dtr_pin_high:  # no power, booting or UART idle (DTR low)
+            if not booted:  # no power or still booting
                 return len(data)  # command lost, no answer
+            now = time.time()  # current time
+            if not w.uart_awake(now):  # UART asleep
+                if w.lpm_main == 0 and w.ats24_s > 0:  # ATS24: incoming data wakes the UART, this command is consumed
+                    w.last_uart = now  # awake again
+                return len(data)  # DTR low: lost; ATS24: used as the wake-up
+            w.last_uart = now  # traffic restarts the idle timer
             self._answer(cmd)  # build the answer
         return len(data)  # bytes "written"
 
@@ -266,7 +286,16 @@ class FakeModuleSerial:
         elif up == "AT+CGMR":  # firmware revision
             self._emit(f"{self.module}_SIMULATED_FW_1.0")  # fake revision
             self._emit("OK", 0.03)  # final result
-        else:  # every other command (AT, CEREG=, CMEE=, GTRRCREL=, GTLPMMODE=, queries ...)
+        elif up.startswith("AT+GTLPMMODE="):  # sleep control mode
+            w.lpm_main = int(up.split("=")[1].split(",")[0] or 0)  # main mode
+            self._emit("OK")  # accepted
+        elif up.startswith("ATS24="):  # idle timer (only valid with main mode 0)
+            if w.lpm_main == 0:  # allowed
+                w.ats24_s = int(up.split("=")[1] or 0)  # seconds
+                self._emit("OK")  # accepted
+            else:  # main mode 1 / 2
+                self._emit("ERROR")  # LE manual: ATS24 invalid when main_mode is 1 or 2
+        else:  # every other command (AT, CEREG=, CMEE=, GTRRCREL=, queries ...)
             self._emit("OK")  # accepted
 
 

@@ -125,6 +125,9 @@ def main() -> int:
                 ask_step1(cfg)  # questions 1..5 + UDP server
             finally:
                 at.echo_console = True  # show the AT traffic again
+        if cfg.uses_ats24():  # LE270 + ATS24: the module sleeps by itself, no DTR pin needed
+            dtr.backend = "ats24"  # wake / sleep only mark the chart
+            at.wake_gap_s = float(cfg.ats24_idle_s)  # AT client sends a wake-up AT after this idle time
         run_name = f"UC{cfg.use_case}_{stamp}"  # <usecase>_<datetime>, e.g. UC2.2_20261212_142335
         run_dir = os.path.join(args.logs, run_name)  # one folder per run
         os.makedirs(run_dir, exist_ok=True)  # create it
