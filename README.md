@@ -76,7 +76,7 @@ or pick **"OptimPy: simulator demo (no hardware)"** in VS Code (F5).
 4. Number of cycles
 5. Use case 2.1 / 2.2 / 2.3 / 2.4 / 2.5, plus the sleep time (default 240 s, 300 s for 2.5) or the off time
 6. For 2.4: MQTT broker, port (1883), ClientID, user name, password, topic, QoS and message text. For 2.1 to 2.3: the UDP settings below
-7. RAI / fast RRC release delay in seconds (default 2 s, same on both modules), APN (empty by default), the **UDP server IP** (must be a real address), the **UDP port** (default 2026) and the **UDP payload text** (default `OptimPy cycle {cycle}`)
+7. RAI / fast RRC release delay in seconds (default 2 s, same on both modules), APN (empty by default), the **UDP server IP** (must be a real address), the **UDP port** (default 2026) and the **UDP payload text** (default `I am OptimPy sending test data`)
 
 The answers are saved to `logs/<run>/config.json`. To repeat the same test with no questions, run `python main.py --config logs/<run>/config.json`.
 
@@ -112,7 +112,7 @@ All settings live in one place, `optimpy/settings.py` (`OptimPyConfig`). Every m
 | DTR sleep control (`lpm_dtr_mode`) | DTR low = sleep | `AT+GTLPMMODE=2,1` | same | same |
 | CEREG / CMEE / APN | 4 / 2 / empty | same | same | same |
 | Timeouts and waits (`wake_settle_s`, `wake_timeout_s`, `cereg_poll_s`, `attach_timeout_s`, `data_call_timeout_s`, `socket_timeout_s`, `sleep_wait_s`, `off_time_s`, `off_record_s`) | 0.5 s, 10 s, 2 s, 180 s, 60 s, 15 s, 240 s, 10 s, 1 s | used as is | used as is | same |
-| UDP server, port, payload | 217.160.51.223, 2026, `OptimPy cycle {cycle}` | same | same | same |
+| UDP server, port, payload | 217.160.51.223, 2026, `I am OptimPy sending test data` | same | same | same |
 
 **Where a module can't take a value, OptimPy says so.** It prints a `NOTE` on the console, writes it to the AT log, and lists it in the report's "Common module settings" table. This covers:
 * **RAI delay:** a delay that one module can't represent (for example 2.5 s on LE270, or more than 10 s on MQ771) is rounded to the nearest step.
@@ -150,7 +150,7 @@ Every run gets its own folder named after the use case and the start date-time, 
 | File | Content |
 |---|---|
 | `UC2.2_20261212_142335_at_log.txt` | **All UART traffic with the modem**: every AT command sent (TX), every response (RX), every unsolicited result code (URC), plus OptimPy notes (DTR changes, timeouts), each line with a millisecond timestamp |
-| `UC2.2_20261212_142335_report.html` | Summary tiles, battery-life projection by reporting interval, cycle table, energy per phase, current and DTR traces with hover, configuration, AT statistics |
+| `UC2.2_20261212_142335_report.html` | Header with the test setup (protocol, server, payload, PSM / eDRX, RAI, APN, sleep / wake, downlink), summary tiles, battery-life projection by reporting interval, cycle table, energy per phase, current and DTR traces with hover, configuration, AT statistics |
 | `UC2.2_20261212_142335_cycles_summary.csv`, `..._cycle_<n>_bins.csv` | The numbers behind the report (10 ms bins: average uA, peak uA, logic bits) |
 | `UC2.2_20261212_142335_config.json` | The settings used for the run, reusable with `--config` |
 
@@ -254,7 +254,7 @@ attach_and_send(cycle):
 DTR wake          : DTR HIGH -> wait 500 ms -> "AT" must answer OK within 10 s
 DTR allow sleep   : DTR LOW
 ```
-Payload: `"OptimPy cycle {cycle}"` (UTF-8, sent as hex), configurable with `udp_payload_text`.
+Payload: `"I am OptimPy sending test data"` (UTF-8, sent as hex), configurable with `udp_payload_text` (`{cycle}` in the text becomes the cycle number).
 
 ### 8.3a Downlink: unsolicited indications from the server (`downlink.py`, `downlink_actions.py`)
 
@@ -284,7 +284,7 @@ UDP settings used in every cycle (Step 1 questions or the config JSON):
 |---|---|---|
 | `udp_server_ip` | `217.160.51.223` | IP of the UDP test server. A real run refuses to start if it is 0.0.0.0 |
 | `udp_server_port` | `2026` | UDP port of the server |
-| `udp_payload_text` | `OptimPy cycle {cycle}` | datagram content, `{cycle}` becomes the cycle number. It is sent hex-encoded, so "OptimPy cycle 1" becomes `4F7074696D5079206379636C652031` (15 bytes) |
+| `udp_payload_text` | `I am OptimPy sending test data` | datagram content (30 bytes). Add `{cycle}` to include the cycle number. It is sent hex-encoded, so "I am OptimPy sending test data" becomes `4920616D204F7074696D50792073656E64696E6720746573742064617461` |
 | `udp_socket_id` | `1` | socket number used by MIPOPEN / MIPSEND / MIPPUSH / MIPCLOSE |
 | `downlink_wait_s` | `5` | seconds the socket stays open after MIPPUSH to receive the server reply (`+MIPRUDP`). 0 = close right away |
 
@@ -440,14 +440,14 @@ TX   AT+MIPCALL?
 RX   +MIPCALL: 0
 TX   AT+MIPCALL=1
 URC  +MIPCALL: 10.45.0.12
-TX   AT+MIPOPEN=1,,"203.0.113.10",5000,1
+TX   AT+MIPOPEN=1,,"217.160.51.223",2026,1
 URC  +MIPOPEN: 1,1
-TX   AT+MIPSEND=1,"4F7074696D5079206379636C652031"
+TX   AT+MIPSEND=1,"4920616D204F7074696D50792073656E64696E6720746573742064617461"
 RX   +MIPSEND: 1,0,2030
-TX   AT+MIPPUSH=1,"203.0.113.10",5000
+TX   AT+MIPPUSH=1,"217.160.51.223",2026
 RX   +MIPPUSH: 1,0
-URC  +MIPRUDP: 203.0.113.10,5000,1,0,41434B204F7074696D5079206379636C652031
-DL   [DOWNLINK UDP] from 203.0.113.10:5000 (19 bytes): ACK OptimPy cycle 1
+URC  +MIPRUDP: 217.160.51.223,2026,1,0,41434B204920616D204F7074696D50792073656E64696E6720746573742064617461
+DL   [DOWNLINK UDP] from 217.160.51.223:2026 (34 bytes): ACK I am OptimPy sending test data
 TX   AT+MIPCLOSE=1
 URC  +MIPCLOSE: 1,0
 ```

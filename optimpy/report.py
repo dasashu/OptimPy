@@ -161,6 +161,42 @@ def write_csv(run_dir: str, results: list) -> None:
 
 
 # ---------------------------------------------------------------------------------- HTML
+def _test_setup(cfg, results: list) -> list:
+    """(label, text) pairs for the header: protocol, payload, PSM / eDRX and the normal configuration."""
+    timers = cfg.describe_timers()  # requested timers, decoded
+    granted = next((r.network for r in results if "active_time" in r.network), {})  # first cycle with network-granted PSM timers
+    if cfg.use_case == "2.5":  # no data
+        proto, payload = "None (no data, PSM deep sleep only)", "-"  # nothing sent
+    elif cfg.use_case == "2.4":  # MQTT
+        proto = f"MQTT over TCP -> {cfg.mqtt_broker}:{cfg.mqtt_port}, QoS {cfg.mqtt_qos}, topic {cfg.mqtt_topic}"  # broker
+        payload = cfg.mqtt_payload_text  # message text
+    else:  # UDP
+        proto = f"UDP -> {cfg.udp_server_ip}:{cfg.udp_server_port} (socket {cfg.udp_socket_id})"  # server
+        payload = cfg.udp_payload_text  # datagram text
+    if cfg.psm_enabled:  # PSM on
+        psm = f"ON - T3412 {timers['T3412 (Periodic-TAU) requested']}, T3324 {timers['T3324 (Active-Time) requested']}"  # requested
+        if granted:  # what the network gave
+            psm += f" | network: TAU {granted.get('periodic_tau', '?')}, active {granted.get('active_time', '?')}"  # granted
+    else:  # PSM off
+        psm = "OFF (AT+CPSMS=0)"  # off
+    edrx = (f"ON - Cat-M {timers['eDRX Cat-M requested']}; NB-IoT {timers['eDRX NB-IoT requested']}" if cfg.edrx_enabled else "OFF (AT+CEDRXS=0)")  # eDRX
+    if cfg.use_case == "2.1":  # power off between cycles
+        timing = f"power off {cfg.off_time_s:g} s between cycles"  # off time
+    else:  # sleep use cases
+        timing = f"sleep {cfg.sleep_wait_s:g} s, then DTR wake"  # sleep time
+    rx = "-" if cfg.use_case == "2.5" else (f"{cfg.downlink_wait_s:g} s receive window" + (f", subscribed to {cfg.sub_topic()}" if cfg.use_case == "2.4" and cfg.sub_topic() else ""))  # downlink
+    return [
+        ("Protocol", proto),  # transport and destination
+        ("Payload", payload),  # what is sent
+        ("PSM", psm),  # PSM settings
+        ("eDRX", edrx),  # eDRX settings
+        ("RAI / RRC release", f"{cfg.rrc_release_s:g} s (AT+GTRRCREL, same on every module)"),  # RAI
+        ("APN / registration", f"APN {cfg.apn or '(network provided)'}, AT+CEREG={cfg.cereg_mode}, AT+CMEE={cfg.cmee_mode}"),  # network config
+        ("Sleep / wake", f"{timing}; AT+GTLPMMODE={cfg.lpm_dtr_mode} (DTR low = sleep)"),  # timing
+        ("Downlink", rx),  # receive window
+    ]
+
+
 def build_report(run_dir: str, cfg, results: list, config_summary: dict, at_client, started: float, uc_name: str, downlink=None) -> str:
     """Write report.html in run_dir and return its path."""
     results = [r for r in results if r.measurement is not None]  # only cycles with measurements
@@ -246,6 +282,9 @@ body{{font-family:"Segoe UI",system-ui,-apple-system,Roboto,"Open Sans",sans-ser
 .chips{{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}}
 .chip{{background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.25);backdrop-filter:blur(4px);border-radius:999px;padding:5px 12px;font-size:12.5px}}
 .chip b{{color:#9fe0fb;font-weight:600}}
+.cfg{{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:8px;margin-top:14px;max-width:1080px}}
+.cfg div{{background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.18);border-radius:10px;padding:7px 11px;font-size:12.5px;line-height:1.4}}
+.cfg span{{display:block;font-size:10.5px;letter-spacing:.8px;text-transform:uppercase;color:#9fe0fb;font-weight:600}}
 .hero svg.waves{{position:absolute;left:0;bottom:-2px;width:100%;height:120px;z-index:1}}
 .simbadge{{display:inline-block;margin-top:14px;background:var(--warn);color:#0b0b0b;font-weight:700;font-size:12.5px;padding:6px 14px;border-radius:999px;box-shadow:0 4px 14px rgba(251,179,21,.4)}}
 section.card{{overflow-x:auto}} details.atlog summary{{cursor:pointer;color:var(--fb-deep);font-weight:600;margin:8px 0}} details.atlog pre{{max-height:520px;overflow:auto;background:#06233F;color:#C5D6E2;padding:12px;border-radius:8px;font-size:12px;line-height:1.45}} td.net{{min-width:210px;font-size:12px;color:var(--ink2)}} .notes{{margin-top:6px;color:var(--fb-deep);font-weight:600}}
@@ -290,6 +329,7 @@ footer{{text-align:center;color:var(--ink3);font-size:12px;padding:20px 0 30px}}
                f"<div class='sub'>{_esc(USE_CASES.get(cfg.use_case, uc_name))}<br>"
                f"Run started {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(started))} &middot; report written {time.strftime('%Y-%m-%d %H:%M:%S')}</div>"
                "<div class='chips'>" + "".join(f"<span class='chip'>{_esc(k)} <b>{_esc(v)}</b></span>" for k, v in chips) + "</div>"
+               "<div class='cfg'>" + "".join(f"<div><span>{_esc(k)}</span>{_esc(v)}</div>" for k, v in _test_setup(cfg, results)) + "</div>"
                + ("<div class='simbadge'>SIMULATED RUN &middot; values come from the built-in simulator, not from a PPK2 measurement</div>" if sim else "") + "</div>"
                "<svg class='waves' viewBox='0 0 1440 120' preserveAspectRatio='none' aria-hidden='true'>"
                "<path d='M0,58 C360,96 900,92 1440,22 L1440,120 L0,120 Z' fill='#81abc6' opacity='.55'/>"
