@@ -76,7 +76,7 @@ or pick **"OptimPy: simulator demo (no hardware)"** in VS Code (F5).
 4. Number of cycles
 5. Use case 2.1 / 2.2 / 2.3 / 2.4 / 2.5, plus the sleep time (default 240 s, 300 s for 2.5) or the off time
 6. For 2.4: MQTT broker, port (1883), ClientID, user name, password, topic, QoS and message text. For 2.1 to 2.3: the UDP settings below
-7. RAI / fast RRC release delay in seconds (default 2 s, same on both modules), APN (empty by default), the **UDP server IP** (must be a real address), the **UDP port** (default 5000) and the **UDP payload text** (default `OptimPy cycle {cycle}`)
+7. RAI / fast RRC release delay in seconds (default 2 s, same on both modules), APN (empty by default), the **UDP server IP** (must be a real address), the **UDP port** (default 2026) and the **UDP payload text** (default `OptimPy cycle {cycle}`)
 
 The answers are saved to `logs/<run>/config.json`. To repeat the same test with no questions, run `python main.py --config logs/<run>/config.json`.
 
@@ -112,7 +112,7 @@ All settings live in one place, `optimpy/settings.py` (`OptimPyConfig`). Every m
 | DTR sleep control (`lpm_dtr_mode`) | DTR low = sleep | `AT+GTLPMMODE=2,1` | same | same |
 | CEREG / CMEE / APN | 4 / 2 / empty | same | same | same |
 | Timeouts and waits (`wake_settle_s`, `wake_timeout_s`, `cereg_poll_s`, `attach_timeout_s`, `data_call_timeout_s`, `socket_timeout_s`, `sleep_wait_s`, `off_time_s`, `off_record_s`) | 0.5 s, 10 s, 2 s, 180 s, 60 s, 15 s, 240 s, 10 s, 1 s | used as is | used as is | same |
-| UDP server, port, payload | your server, 5000, `OptimPy cycle {cycle}` | same | same | same |
+| UDP server, port, payload | 217.160.51.223, 2026, `OptimPy cycle {cycle}` | same | same | same |
 
 **Where a module can't take a value, OptimPy says so.** It prints a `NOTE` on the console, writes it to the AT log, and lists it in the report's "Common module settings" table. This covers:
 * **RAI delay:** a delay that one module can't represent (for example 2.5 s on LE270, or more than 10 s on MQ771) is rounded to the nearest step.
@@ -173,7 +173,7 @@ The report has a navy-to-Fibocom-blue header with the wave shape from the Fiboco
 
 ## 7. Assumptions and points to check (please read)
 
-* **UDP server:** `udp_server_ip` defaults to the placeholder `0.0.0.0` with port 5000. Step 1 will not accept 0.0.0.0, and a run from a config file stops with exit code 3 until a real server is set. The simulator ignores this.
+* **UDP server:** `udp_server_ip` defaults to the test server `217.160.51.223`, port `2026`. Change both in Step 1 or the config file to use another server. Step 1 will not accept 0.0.0.0, and a run from a config file with 0.0.0.0 stops with exit code 3.
 * **DTR polarity:** a USB-UART pulls its TTL DTR pin **low** when DTR is asserted. OptimPy assumes this (`dtr_inverted_by_board: false`). If the D0 trace in the report shows the opposite of what you expect, set it to `true`.
 * **T3412 "1 month":** an exact month can't be encoded. OptimPy uses `"11000010"` = unit 320 h x 2 = **640 h, about 26.7 days**, the closest value (the next step is 960 h, 40 days). The Fibocom PSM guide lists unit 320 h as LE series only, so if the module answers ERROR, OptimPy retries with `"01011111"` = 310 h (about 12.9 days, the longest value with the 10 h unit) and logs it. The network may also grant a different value; the report shows the granted T3412 from +CEREG.
 * **T3324 "5 s":** the 2 s unit cannot make 5 s exactly. `"00000011"` = **6 s**.
@@ -282,8 +282,8 @@ UDP settings used in every cycle (Step 1 questions or the config JSON):
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `udp_server_ip` | `0.0.0.0` (placeholder, must be changed) | IP of your UDP server. A real run refuses to start while it is 0.0.0.0 |
-| `udp_server_port` | `5000` | UDP port of your server |
+| `udp_server_ip` | `217.160.51.223` | IP of the UDP test server. A real run refuses to start if it is 0.0.0.0 |
+| `udp_server_port` | `2026` | UDP port of the server |
 | `udp_payload_text` | `OptimPy cycle {cycle}` | datagram content, `{cycle}` becomes the cycle number. It is sent hex-encoded, so "OptimPy cycle 1" becomes `4F7074696D5079206379636C652031` (15 bytes) |
 | `udp_socket_id` | `1` | socket number used by MIPOPEN / MIPSEND / MIPPUSH / MIPCLOSE |
 | `downlink_wait_s` | `5` | seconds the socket stays open after MIPPUSH to receive the server reply (`+MIPRUDP`). 0 = close right away |

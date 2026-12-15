@@ -156,8 +156,8 @@ class OptimPyConfig:
     off_record_s: float = 1.0  # use case 2.1: seconds of the powered-off state recorded at the end of each cycle
 
     # ---------------- UDP traffic ----------------
-    udp_server_ip: str = "0.0.0.0"  # PLACEHOLDER: public IP of your UDP echo / collector server
-    udp_server_port: int = 5000  # PLACEHOLDER: UDP port of your server
+    udp_server_ip: str = "217.160.51.223"  # public IP of the UDP test server (given by the user, 2026-12-15)
+    udp_server_port: int = 2026  # UDP port of the test server
     udp_payload_text: str = "OptimPy cycle {cycle}"  # text sent in each datagram ({cycle} is replaced by the cycle number)
     udp_socket_id: int = 1  # +MIPOPEN socket id (1..6)
     # Downlink (server -> module): receive window kept open after every uplink, before the socket / MQTT close
