@@ -26,7 +26,7 @@ from optimpy import ui  # console colours (Fibocom palette)
 
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))  # OptimPy project folder (logs are saved here, wherever VS Code starts)
 from optimpy.settings import OptimPyConfig, encode_rrc_release  # configuration object + GTRRCREL encoding
-from optimpy.console_setup import ask_step0, ask_step1  # interactive questions
+from optimpy.console_setup import ask_step0, ask_step1, list_serial_ports  # interactive questions + port list
 from optimpy.at_client import ATClient  # AT driver with logging
 from optimpy.ppk2_controller import PPK2Controller  # PPK2 power + measurement
 from optimpy.dtr_control import DtrController  # DTR wake / sleep
@@ -88,7 +88,6 @@ def main() -> int:
         sim_ppk = SimPPK2(world)  # fake PPK2
     at = ATClient(cfg.module_port, os.path.join(args.logs, f"pending_{stamp}_at_log.txt"), baudrate=115200, serial_factory=serial_factory)  # AT log starts here until the use case is known
     run_dir = None  # logs/UC<usecase>_<datetime>/ - created once the use case is chosen in Step 1
-    at.open(initial_dtr=DtrController.serial_dtr_for(True, cfg.dtr_inverted_by_board))  # open at 115200 with DTR HIGH (awake)
     ppk = PPK2Controller(cfg.ppk2_port, cfg.ppk2_source_mv, dtr_channel=cfg.ppk2_dtr_channel, simulator=sim_ppk)  # PPK2 wrapper
     downlink = DownlinkMonitor(at, ppk)  # listens to every unsolicited downlink indication for the whole run
     dtr = DtrController(at, cfg.dtr_backend, cfg.dtr_inverted_by_board, ppk2=ppk, settle_s=cfg.wake_settle_s)  # DTR control
@@ -99,12 +98,25 @@ def main() -> int:
     try:
         ppk.connect()  # open PPK2, calibration, source meter, voltage
         ppk.start()  # start streaming samples
-        ppk.power_on()  # Step 0: PPK2 powers the module
+        ppk.power_on()  # Step 0: PPK2 powers the module FIRST (a module USB AT port only exists once the module runs)
+        print(f"\nOpening the module AT port {cfg.module_port} (waiting up to {cfg.boot_timeout_s:.0f} s for it to appear) ...")  # progress
+        try:
+            at.open(initial_dtr=DtrController.serial_dtr_for(True, cfg.dtr_inverted_by_board), wait_s=cfg.boot_timeout_s)  # 115200, DTR HIGH (awake)
+        except Exception as exc:  # port missing, busy or wrong name
+            print(ui.bad("ERROR: ") + f"cannot open the module port {cfg.module_port}: {exc}")  # the real reason
+            print("  - Check the port name in Device Manager (Ports (COM & LPT)) and use the module AT / MAIN_UART port, not the PPK2 port.")  # hint 1
+            print("  - 'Access is denied' / 'PermissionError' = another program (Tera Term, QCOM, PuTTY, a previous OptimPy) has the port open: close it.")  # hint 2
+            print("  - Ports present now: " + (", ".join(d for d, _ in list_serial_ports()) or "none"))  # what Windows sees
+            return 2  # exit code 2 = module port not available
         dtr.wake()  # DTR HIGH so the module UART is awake
 
         # -------------------------------------------------------- Step 1: questions + AT configuration
         if not args.config:  # interactive mode
-            ask_step1(cfg)  # questions 1..5 + UDP server
+            at.echo_console = False  # keep the questions readable: module output is still written to the AT log
+            try:
+                ask_step1(cfg)  # questions 1..5 + UDP server
+            finally:
+                at.echo_console = True  # show the AT traffic again
         run_name = f"UC{cfg.use_case}_{stamp}"  # <usecase>_<datetime>, e.g. UC2.2_20261212_142335
         run_dir = os.path.join(args.logs, run_name)  # one folder per run
         os.makedirs(run_dir, exist_ok=True)  # create it

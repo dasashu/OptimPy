@@ -67,10 +67,10 @@ or pick **"OptimPy: simulator demo (no hardware)"** in VS Code (F5).
 
 ## 3. The questions
 
-**Step 0:** the module COM port (opened at 115200), the PPK2 port (Enter = auto-detect), and the PPK2 output voltage (default 3800 mV, the MQ771 typical VBAT; the PPK2 range is 800 to 5000 mV).
+**Step 0:** the module COM port (pick its number from the printed list, or type `COM5` / `5`; opened at 115200), the PPK2 port (Enter = auto-detect), and the PPK2 output voltage (default 3800 mV, the MQ771 typical VBAT; the PPK2 range is 800 to 5000 mV).
 
 **Step 1:**
-1. Module name: MQ771 or LE270
+1. Module: `1` = MQ771, `2` = LE270 (the name also works)
 2. PSM required? (shows the decoded timers and lets you change them)
 3. eDRX required? (asks the Cat-M and NB-IoT cycle and PTW)
 4. Number of cycles
@@ -197,12 +197,15 @@ START
  |- create <project>/logs/, start the AT log as logs/pending_<datetime>_at_log.txt
  |- STEP 0 (skipped with --config)
  |    list COM ports -> ask module port, PPK2 port (auto), PPK2 voltage (mV)
- |- open module UART: 115200 8N1, no flow control, DTR preset HIGH (awake) before the port opens
  |- PPK2: open -> get_modifiers() (calibration) -> use_source_meter() -> set_source_voltage(mV)
  |- PPK2: start_measuring() -> measurement thread starts (8.5)
- |- PPK2: toggle_DUT_power("ON")  -> module powered
+ |- PPK2: toggle_DUT_power("ON")  -> module powered FIRST
+ |- open module UART: 115200 8N1, no flow control, DTR preset HIGH (awake) before the port opens,
+ |    retried for up to boot_timeout_s (30 s): a module USB AT port only appears after power on
+ |    -> still not openable: clear error (wrong name, port used by another program, ports present), exit code 2
+ |    if the port disappears later (2.1 powers the module off), the reader reopens it automatically
  |- DTR HIGH + 500 ms
- |- STEP 1 (questions skipped with --config)
+ |- STEP 1 (questions skipped with --config; module output is logged but not echoed while you answer)
  |- create logs/UC<usecase>_<datetime>/, move the AT log there as UC<usecase>_<datetime>_at_log.txt,
  |    save UC<usecase>_<datetime>_config.json
  |- poll "AT" every 0.5-1 s until OK (max 30 s)          -> no answer: exit code 2

@@ -49,7 +49,7 @@ class DtrController:
         if self.backend == "manual":  # operator moves the jumper / switch by hand
             input(f"\n>>> Set module DTR {'HIGH (awake)' if pin_high else 'LOW (sleep allowed)'} and press Enter... ")  # wait for the operator
         else:  # USB-UART DTR line
-            self.at.ser.dtr = self.serial_dtr_for(pin_high, self.inverted_by_board)  # change the modem-control line
+            self.at.set_dtr(self.serial_dtr_for(pin_high, self.inverted_by_board))  # change the modem-control line (kept over a port reopen)
         self.level_high = pin_high  # remember the level
         text = f"DTR {'HIGH' if pin_high else 'LOW'} ({reason})"  # human readable description
         self.at.log("INFO", text)  # record it in the AT log

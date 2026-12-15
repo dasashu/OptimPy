@@ -40,13 +40,28 @@ def list_serial_ports() -> list:
         return []  # nothing to show
 
 
+def normalise_port(answer: str, ports: list) -> str:
+    """Turn a list number ('2'), a bare COM number ('5' -> 'COM5') or a name into a port name."""
+    answer = answer.strip()  # remove spaces
+    if answer.isdigit():  # a number
+        n = int(answer)  # value
+        if 1 <= n <= len(ports):  # a number from the printed list
+            return ports[n - 1][0]  # the listed device
+        return f"COM{n}"  # otherwise a bare COM number
+    if answer.lower().startswith("com"):  # Windows name in any case
+        return "COM" + answer[3:]  # canonical upper case
+    return answer  # Linux / macOS device path
+
+
 def ask_step0(cfg: OptimPyConfig) -> None:
     """Step 0: choose the module COM port (opened at 115200) and the PPK2 port / voltage."""
     print(ui.section("Step 0 - Ports and power"))  # section title
     ports = list_serial_ports()  # available ports
-    for dev, desc in ports:  # print them
-        print(f"  {dev:<14} {desc}")  # one per line
-    cfg.module_port = ask("Module AT port (MAIN_UART on the ADP board, opened at 115200 baud)", cfg.module_port)  # module COM port
+    print("  COM ports found now:" if ports else "  No COM port found yet (normal if the AT port is the module's own USB port: it appears after power on).")  # header
+    for i, (dev, desc) in enumerate(ports, 1):  # print them, numbered
+        print(f"   {i}) {dev:<10} {desc}")  # one per line
+    print("  Note: OptimPy powers the module through the PPK2 first, then opens this port (waiting up to boot_timeout_s for it).")  # explain the order
+    cfg.module_port = normalise_port(ask("Module AT port: number from the list, or name such as COM5 (opened at 115200 baud)", cfg.module_port), ports)  # module COM port
     cfg.ppk2_port = ask("PPK2 port (Enter = auto-detect)", cfg.ppk2_port or "auto")  # PPK2 COM port
     if cfg.ppk2_port.lower() == "auto":  # auto-detect requested
         cfg.ppk2_port = ""  # empty = auto-detect
@@ -68,7 +83,9 @@ def _ask_nibble(prompt: str, default: str) -> str:
 def ask_step1(cfg: OptimPyConfig) -> None:
     """Step 1: questions 1 to 5 plus the UDP server needed by every use case."""
     print(ui.section("Step 1 - Configuration (asked once)"))  # section title
-    cfg.module = ask("1. Module name", cfg.module, choices=list(SUPPORTED_MODULES)).upper()  # question 1
+    print("1. Module:  1) MQ771   2) LE270")  # both supported modules
+    answer = ask("   Module (1 / 2 or the name)", cfg.module, choices=["1", "2"] + list(SUPPORTED_MODULES)).upper()  # question 1
+    cfg.module = {"1": SUPPORTED_MODULES[0], "2": SUPPORTED_MODULES[1]}.get(answer, answer)  # number -> name
     cfg.psm_enabled = ask_yes_no("2. PSM required?", cfg.psm_enabled)  # question 2
     if cfg.psm_enabled:  # show / allow editing the timers
         timers = cfg.describe_timers()  # decoded timers

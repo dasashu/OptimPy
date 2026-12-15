@@ -64,32 +64,79 @@ class ATClient:
         self._rx_buffer = b""  # bytes received but not yet terminated by CR/LF
         self.stats = {"commands": 0, "errors": 0, "timeouts": 0}  # counters shown in the HTML report
         self.failed_commands = []  # list of (command, final) for commands that did not return OK
+        self._dtr_value = None  # last DTR value requested (re-applied when the port is reopened)
         self._urc_handlers = []  # list of (compiled regex, callback) for unsolicited lines (downlink data, MQTT, ...)
 
     # ------------------------------------------------------------------ open / close
-    def open(self, initial_dtr: bool | None = None) -> None:
-        """Open the COM port at 115200 8N1 and start the reader thread."""
+    def open(self, initial_dtr: bool | None = None, wait_s: float = 0.0) -> None:
+        """Open the COM port at 115200 8N1 and start the reader thread.
+
+        wait_s: keep retrying for up to wait_s seconds. Needed when the AT port is the module's own
+        USB port: Windows only creates that COM port a few seconds after the module is powered on.
+        Raises the last serial error if the port still cannot be opened.
+        """
         self._log_fh = open(self.log_path, "a", encoding="utf-8")  # append mode so nothing is ever lost
         self.log("INFO", f"Opening {self.port} at {self.baudrate} baud, 8N1, no flow control")  # header line
-        if self.serial_factory is not None:  # simulator requested
-            self.ser = self.serial_factory()  # build the fake serial port
-        else:  # real hardware
-            import serial  # pyserial, imported here so the simulator works without it installed
-            self.ser = serial.Serial()  # create the object WITHOUT opening it (lets us preset DTR first)
-            self.ser.port = self.port  # COM port name
-            self.ser.baudrate = self.baudrate  # 115200 baud
-            self.ser.bytesize = serial.EIGHTBITS  # 8 data bits
-            self.ser.parity = serial.PARITY_NONE  # no parity
-            self.ser.stopbits = serial.STOPBITS_ONE  # 1 stop bit
-            self.ser.timeout = 0.05  # read() returns after 50 ms if nothing arrives
-            self.ser.write_timeout = 2  # a blocked write raises after 2 s
-            self.ser.rtscts = False  # no hardware flow control (RTS/CTS not used by the ADP wiring)
-            if initial_dtr is not None:  # caller wants a defined DTR state before the port opens
-                self.ser.dtr = initial_dtr  # pyserial applies this value at open() time
-            self.ser.open()  # actually open the port
+        self._dtr_value = initial_dtr  # DTR state to (re)apply whenever the port is opened
+        deadline = time.time() + wait_s  # last moment to retry
+        while True:  # retry loop
+            try:
+                self._open_port()  # try to open the port
+                break  # opened
+            except Exception as exc:  # port missing (not enumerated yet), busy, wrong name ...
+                if time.time() >= deadline:  # out of time
+                    self.log("INFO", f"Cannot open {self.port}: {exc}")  # record the reason
+                    raise  # main.py explains it to the user
+                time.sleep(0.5)  # wait and try again
         self._stop.clear()  # make sure the reader runs
         self._reader = threading.Thread(target=self._reader_loop, name="at-reader", daemon=True)  # reader thread
         self._reader.start()  # start reading module output
+
+    def set_dtr(self, value: bool) -> None:
+        """Set the pyserial DTR attribute and remember it (re-applied after an automatic reopen)."""
+        self._dtr_value = value  # remember
+        try:
+            if self.ser is not None:  # port object exists
+                self.ser.dtr = value  # drive the modem-control line
+        except Exception as exc:  # port currently gone (module USB port while the module is off)
+            self.log("INFO", f"DTR not applied now ({exc}); it will be applied when the port reopens")  # record
+
+    def _open_port(self) -> None:
+        """Create and open the serial object (real port or simulator)."""
+        if self.serial_factory is not None:  # simulator requested
+            self.ser = self.serial_factory()  # build the fake serial port
+            if self._dtr_value is not None:  # apply the wanted DTR level
+                self.ser.dtr = self._dtr_value  # fake port attribute
+        else:  # real hardware
+            import serial  # pyserial, imported here so the simulator works without it installed
+            ser = serial.Serial()  # create the object WITHOUT opening it (lets us preset DTR first)
+            ser.port = self.port  # COM port name
+            ser.baudrate = self.baudrate  # 115200 baud
+            ser.bytesize = serial.EIGHTBITS  # 8 data bits
+            ser.parity = serial.PARITY_NONE  # no parity
+            ser.stopbits = serial.STOPBITS_ONE  # 1 stop bit
+            ser.timeout = 0.05  # read() returns after 50 ms if nothing arrives
+            ser.write_timeout = 2  # a blocked write raises after 2 s
+            ser.rtscts = False  # no hardware flow control (RTS/CTS not used by the ADP wiring)
+            if self._dtr_value is not None:  # caller wants a defined DTR state before the port opens
+                ser.dtr = self._dtr_value  # pyserial applies this value at open() time
+            ser.open()  # actually open the port (raises if missing or busy)
+            self.ser = ser  # only replace the object once it is open
+
+    def _reopen(self) -> None:
+        """Close the dead port and retry opening it until it is back or close() is called."""
+        try:
+            if self.ser is not None:  # old handle
+                self.ser.close()  # release it
+        except Exception:  # already gone
+            pass  # ignore
+        while not self._stop.is_set():  # until the run ends
+            try:
+                self._open_port()  # try again
+                self.log("INFO", f"{self.port} reopened")  # success
+                return  # back in business
+            except Exception:  # still missing
+                self._stop.wait(0.5)  # wait a little (wakes at once on close())
 
     def close(self) -> None:
         """Stop the reader thread and close the port and the log file."""
@@ -136,10 +183,10 @@ class ATClient:
             try:
                 waiting = self.ser.in_waiting  # number of bytes already received by the driver
                 chunk = self.ser.read(waiting or 1)  # read them (or block up to the 50 ms timeout for 1 byte)
-            except Exception as exc:  # USB unplugged, port closed while reading, ...
+            except Exception as exc:  # USB unplugged, port closed while reading, module USB port gone at power off ...
                 if not self._stop.is_set():  # unexpected error
-                    self.log("INFO", f"Serial read error: {exc}")  # record it
-                    time.sleep(0.2)  # avoid a busy loop
+                    self.log("INFO", f"Serial port lost ({exc}); reopening automatically when it comes back")  # record it
+                    self._reopen()  # wait for the port to come back (e.g. module powered on again)
                 continue  # try again / exit
             if not chunk:  # nothing received during the timeout
                 continue  # loop again
@@ -189,7 +236,13 @@ class ATClient:
                 self._lines.clear()  # forget lines received before this command
             resp = ATResponse(command=command, t_start=time.time())  # result object
             self.log("TX", command)  # log the command
-            self.ser.write((command + "\r").encode("ascii"))  # V.250: commands end with <CR>
+            try:
+                self.ser.write((command + "\r").encode("ascii"))  # V.250: commands end with <CR>
+            except Exception as exc:  # port gone (module off / USB port re-enumerating): no answer possible
+                self.log("INFO", f"Write failed ({exc})")  # record it
+                time.sleep(min(timeout, 0.5))  # do not spin: callers such as ping() retry
+                resp.final = "NO PORT"  # not OK, not a module error
+                return resp  # give up on this command
             self.stats["commands"] += 1  # count it
             deadline = resp.t_start + timeout  # absolute timeout
             while True:  # collect lines until a final result arrives
