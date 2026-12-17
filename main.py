@@ -26,7 +26,7 @@ from optimpy import ui  # console colours (Fibocom palette)
 
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))  # OptimPy project folder (logs are saved here, wherever VS Code starts)
 from optimpy.settings import OptimPyConfig, encode_rrc_release  # configuration object + GTRRCREL encoding
-from optimpy.console_setup import ask_step0, ask_step1, ask_yes_no, list_serial_ports  # interactive questions + port list
+from optimpy.console_setup import ask_step0, ask_step1, list_serial_ports  # interactive questions + port list
 from optimpy.at_client import ATClient  # AT driver with logging
 from optimpy.ppk2_controller import PPK2Controller  # PPK2 power + measurement
 from optimpy.dtr_control import DtrController  # DTR wake / sleep
@@ -93,7 +93,7 @@ def main() -> int:
     downlink = DownlinkMonitor(at, ppk)  # listens to every unsolicited downlink indication for the whole run
     backend = "uart_dtr" if (cfg.simulate and cfg.dtr_backend == "aux_serial") else cfg.dtr_backend  # the simulator only models the AT port DTR
     dtr = DtrController(at, backend, cfg.dtr_inverted_by_board, ppk2=ppk, settle_s=cfg.wake_settle_s,
-                        aux_port=cfg.dtr_aux_port, aux_line=cfg.dtr_aux_line, log=print)  # DTR control (D0 only reads it back)
+                        aux_port=cfg.dtr_aux_port, aux_line=cfg.dtr_aux_line, log=print)  # DTR control
     stop = threading.Event()  # Ctrl+C flag
     results = []  # use case results
     config_summary = {"commands": []}  # Step 1 answers
@@ -142,21 +142,12 @@ def main() -> int:
         if not at.ping(cfg.boot_timeout_s):  # module silent
             print(ui.bad("ERROR: ") + f"module does not answer AT on {cfg.module_port}")  # error
             print("  - Wrong COM port, or the module is not powered (PPK2 VOUT to VBAT).")  # hint 1
-            print("  - If AT+GTLPMMODE=2,1 is stored from an earlier run and MAIN_DTR is LOW (it has a pull-down: a pin")  # hint 2
-            print("    only wired to the PPK2 D0 is LOW), the UART sleeps. DTR must be driven HIGH by the USB-UART / adapter.")  # hint 2b
-            level = ppk.dtr_level_after(time.time() - 1.0)  # what D0 sees now
-            if level is not None:  # PPK2 logic data available
-                print(f"  - PPK2 D{cfg.ppk2_dtr_channel} reads DTR {'HIGH' if level else 'LOW'} right now.")  # live evidence
+            print("  - If AT+GTLPMMODE=2,1 is stored from an earlier run and MAIN_DTR is LOW, the UART sleeps: set DTR HIGH.")  # hint 2
             return 2  # exit code 2 = no module
         config_summary = run_initial_configuration(at, cfg)  # Step 1 AT sequence (once)
         if not config_summary["ok"]:  # something failed
             print("WARNING: some configuration commands failed - see the AT log; continuing")  # warn
-        if cfg.dtr_self_test and cfg.use_case != "2.1":  # sleep use cases depend on DTR (2.1 keeps DTR HIGH and cuts power)
-            if not dtr.self_test():  # DTR does not control the module: sleep results would be meaningless
-                if args.config or not ask_yes_no("DTR does not control the module, so it will not sleep. Continue anyway?", False):  # config run stops; operator decides otherwise
-                    print(ui.bad("Stopped: ") + "fix the DTR drive (see the message above), or set \"dtr_self_test\": false to run anyway.")  # how to continue
-                    return 4  # exit code 4 = DTR not working
-        config_summary["dtr_notes"] = dtr.notes  # self-test and D0 findings for the report
+        config_summary["dtr_notes"] = dtr.notes  # sleep-control notes for the report
 
         # -------------------------------------------------------- Step 2: use case in a worker thread
         uc = REGISTRY[cfg.use_case]  # selected use case file

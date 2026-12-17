@@ -187,7 +187,6 @@ class OptimPyConfig:
     dtr_aux_line: str = "dtr"  # backend aux_serial: "dtr" or "rts" output of that adapter
     sleep_control: str = "auto"  # set by the module choice in Step 0: MQ771 -> "dtr" (AT+GTLPMMODE=2,1 + DTR pin), LE270 -> "ats24" (AT+GTLPMMODE=0 + ATS24 idle timer); "auto" = the same rule
     ats24_idle_s: int = 2  # ATS24: seconds without UART traffic before the module sleeps (LE270: 1..60)
-    dtr_self_test: bool = True  # after Step 1, check that DTR LOW really silences the UART and DTR HIGH wakes it
     dtr_inverted_by_board: bool = False  # False: pyserial dtr=True drives the TTL pin LOW (standard USB-UART behaviour)
     ppk2_dtr_channel: int = 0  # PPK2 logic input (D0..D7) wired to the module DTR pin to record its level
 

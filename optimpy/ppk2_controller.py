@@ -287,21 +287,6 @@ class PPK2Controller:
         """Current PPK2 time relative to the cycle start (seconds). Caller holds the lock."""
         return (self._t_samples - self._cycle_t0) / SAMPLE_RATE_HZ  # sample-count based time
 
-    def dtr_level_after(self, t_set: float, timeout: float = 1.5):
-        """Level seen on the DTR logic input (D0 by default) in a bin stored after t_set.
-
-        Returns True (high), False (low) or None (no logic data arrived in time, e.g. PPK2 not streaming).
-        The 0.1 s margin skips bins that were already in the USB pipeline when DTR changed.
-        """
-        deadline = time.time() + timeout  # give the stream time to deliver fresh samples
-        while time.time() < deadline:  # poll
-            with self._lock:  # read consistently
-                bits, t = self._last_bits, self._last_bits_t  # newest bin
-            if bits is not None and t > t_set + 0.1:  # fresh enough
-                return bool((bits >> self.dtr_channel) & 1)  # the DTR channel bit
-            time.sleep(0.05)  # wait a little
-        return None  # unknown
-
     def begin_cycle(self, index: int) -> None:
         """Start recording a new cycle."""
         with self._lock:  # protect shared data
